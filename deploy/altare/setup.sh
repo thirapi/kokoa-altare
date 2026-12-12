@@ -52,7 +52,7 @@ KOKOA_DATA_DIR=/var/lib/kokoa-altare
 KOKOA_BACKUP_DIR=/var/backups/kokoa-altare
 ALTARE_DRAIN_MS=90000
 KOKOA_MAX_HEAP_MB=768
-NODE_OPTIONS=--dns-result-order=ipv4first --disable-warning=ExperimentalWarning
+NODE_OPTIONS="--dns-result-order=ipv4first --disable-warning=ExperimentalWarning"
 ENV
   )
   echo ">> /etc/kokoa-altare/env dibuat. ISI RUNNER_SECRET dulu sebelum start."
