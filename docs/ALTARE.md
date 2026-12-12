@@ -59,24 +59,37 @@ Secret bot (token Telegram, key provider, PAT) disimpan di `/etc/kokoa-altare/en
 ## Status setup
 
 Sudah:
-- [x] D1/KV/Vectorize Worker, skema D1, Worker `kokoa-altare` (gateway ke Altare)
+- [x] Worker `kokoa-altare` (gateway), D1/KV/Vectorize, skema D1
 - [x] Host Altare di supervisord, Node 22, SQLite `/var/lib/kokoa-altare/kokoa.db`
 - [x] `RUNNER_SECRET` sama di Altare, Worker, dan GitHub Secrets
+- [x] Key AI (Gemini, Groq, Cerebras) di Altare, Worker, GitHub Secrets, dan `.env` lokal
+- [x] Token @kcocoa_bot dan `TELEGRAM_WEBHOOK_SECRET` di Altare dan Worker; token juga di GitHub Secrets
 
-Belum (butuh pemilik akun):
+Belum:
 1. **Tunnel**: Zero Trust → Networks → Connectors → `altare-debian` → Public Hostname:
-   `cocoa.insm.web.id` → `HTTP` → `127.0.0.1:8090`. Cek: `curl https://cocoa.insm.web.id/health`.
-2. **Secret bot di Altare** (`ssh altare nano /etc/kokoa-altare/env`, lalu `supervisorctl restart kokoa-altare`):
-   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `ALLOWED_USER_ID`, `GEMINI_API_KEYS`,
-   `GITHUB_PAT_TOKEN`, dan key provider lain.
-3. **Secret yang sama di Worker** (untuk jalur cadangan): `npx wrangler secret put <NAMA>` untuk masing-masing.
-4. **Webhook Telegram** ke Worker (gateway):
-   ```bash
-   curl -s "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-     -d url=https://kokoa-altare.thirapi.workers.dev/ -d secret_token="<TELEGRAM_WEBHOOK_SECRET>"
-   ```
-5. **GitHub Secrets** repo ini: `CLOUDFLARE_API_TOKEN` (deploy otomatis), dan untuk `kokoa-dev.yml`:
-   `GEMINI_API_KEYS`, `TELEGRAM_BOT_TOKEN`, `GLOBAL_WORKER_PAT`.
+   `cocoa.insm.web.id` → `HTTP` → `127.0.0.1:8090`. Sebelum ini ada, Worker memproses sendiri (23 detik).
+2. **`ALLOWED_USER_ID`** di Altare (`/etc/kokoa-altare/env`) dan Worker (`wrangler secret put`), lalu
+   pindahkan webhook @kcocoa_bot ke `https://kokoa-altare.thirapi.workers.dev/` dengan `secret_token`
+   = `TELEGRAM_WEBHOOK_SECRET`. Selama webhook belum dipindah, bot lama (`kokoa-agent`) masih menjawab.
+3. **GitHub Secrets**: `CLOUDFLARE_API_TOKEN` (deploy otomatis) dan `GLOBAL_WORKER_PAT` (kokoa-dev.yml);
+   `GITHUB_PAT_TOKEN` di Altare & Worker untuk tool GitHub.
+
+Catatan key: key Cerebras dari anti-judol sudah habis kuota (402). Bot otomatis melewatinya
+(cooldown 1 jam), tapi sebaiknya diganti key baru.
+
+## Jalan di lokal
+
+File lokal (diabaikan git, `chmod 600`): `.env` (host + e2e) dan `.dev.vars` (wrangler dev).
+
+```bash
+npm test                    # unit test
+npm run e2e                 # model AI asli, Telegram dicegat: sapaan, memori, reminder, riset web, cron
+npm run altare              # host Altare lokal di 127.0.0.1:8090 (data di .data/)
+npm run db:init:local && npx wrangler dev --port 8787   # Worker lokal, meneruskan ke host lokal
+```
+
+Rantai lokal yang sudah diuji: `wrangler dev` → host lokal → Gemini → SQLite; dan cadangan saat
+host mati: `wrangler dev` memproses sendiri → D1 lokal.
 
 ## Operasional
 
