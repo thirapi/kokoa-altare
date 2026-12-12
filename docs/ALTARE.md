@@ -64,14 +64,12 @@ Sudah:
 - [x] `RUNNER_SECRET` sama di Altare, Worker, dan GitHub Secrets
 - [x] Key AI (Gemini, Groq, Cerebras) di Altare, Worker, GitHub Secrets, dan `.env` lokal
 - [x] Token @kcocoa_bot dan `TELEGRAM_WEBHOOK_SECRET` di Altare dan Worker; token juga di GitHub Secrets
+- [x] `ALLOWED_USER_ID` di Altare dan Worker; webhook @kcocoa_bot mengarah ke Worker ini (bot lama tidak menerima pesan lagi)
 
 Belum:
 1. **Tunnel**: Zero Trust → Networks → Connectors → `altare-debian` → Public Hostname:
    `cocoa.insm.web.id` → `HTTP` → `127.0.0.1:8090`. Sebelum ini ada, Worker memproses sendiri (23 detik).
-2. **`ALLOWED_USER_ID`** di Altare (`/etc/kokoa-altare/env`) dan Worker (`wrangler secret put`), lalu
-   pindahkan webhook @kcocoa_bot ke `https://kokoa-altare.thirapi.workers.dev/` dengan `secret_token`
-   = `TELEGRAM_WEBHOOK_SECRET`. Selama webhook belum dipindah, bot lama (`kokoa-agent`) masih menjawab.
-3. **GitHub Secrets**: `CLOUDFLARE_API_TOKEN` (deploy otomatis) dan `GLOBAL_WORKER_PAT` (kokoa-dev.yml);
+2. **GitHub Secrets**: `CLOUDFLARE_API_TOKEN` (deploy otomatis) dan `GLOBAL_WORKER_PAT` (kokoa-dev.yml);
    `GITHUB_PAT_TOKEN` di Altare & Worker untuk tool GitHub.
 
 Catatan key: key Cerebras dari anti-judol sudah habis kuota (402). Bot otomatis melewatinya
