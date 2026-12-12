@@ -5,6 +5,9 @@
 	"compatibility_date": "2026-06-01",
 	"vars": {
 		"WORKER_URL": "https://tg-bot.thirapi.workers.dev",
+		// Runtime utama untuk tugas panjang (server Altare, lihat docs/MIGRATION-ALTARE.md).
+		// Kosong = nonaktif, Worker langsung ke Vercel. Isi saat cutover, mis. https://cocoa.insm.web.id/api/agent
+		"ALTARE_AGENT_URL": "",
 		"VERCEL_AGENT_URL": "https://kokoa-agent.vercel.app/api/agent",
 		"GROQ_ENABLED": "false",
 		"AI_PROVIDERS": "gemini,cerebras,openrouter,groq,workersai",

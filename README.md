@@ -11,6 +11,10 @@ app_port: 7860
 
 AI processor untuk Telegram bot. Menerima request dari Cloudflare Worker, menjalankan agent loop dengan Gemini/Groq, dan mengembalikan hasil.
 
+> **kokoa-altare**: turunan `kokoa-agent` yang menjalankan tugas panjang di server Altare
+> (`server/altare.js`, deploy lewat `deploy/altare/deploy.sh`). Langkah pemasangan & cutover:
+> [`docs/MIGRATION-ALTARE.md`](docs/MIGRATION-ALTARE.md).
+
 ## Setup secret
 
 Repo & Space ini publik, jadi **semua** secret hanya boleh lewat env.

@@ -1,10 +1,10 @@
 name: Deploy Multi-Target
 
+# Repo ini dan kokoa-agent men-deploy Worker yang SAMA (tg-bot). Selama migrasi ke Altare
+# deploy hanya manual supaya kedua repo tidak saling timpa; aktifkan lagi `push` saat
+# cutover selesai dan deploy dari kokoa-agent dimatikan (docs/MIGRATION-ALTARE.md, fase 3).
 on:
-  push:
-    branches:
-      - main
-  workflow_dispatch: # deploy ulang manual, mis. setelah mengubah GitHub Secrets
+  workflow_dispatch:
 
 jobs:
   test:

@@ -9,3 +9,5 @@ target_workspace
 web
 Dockerfile
 *.md
+server
+deploy

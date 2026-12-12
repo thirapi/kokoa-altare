@@ -2,9 +2,8 @@ name: Agent Evals
 
 # Menjalankan skenario perilaku agent dengan model SUNGGUHAN dan tool TIRUAN
 # (tidak ada efek ke GitHub/Telegram). Hasil ada di ringkasan run.
+# Repo privat: menit GHA terbatas (2.000/bulan), jadi tidak dijadwalkan tiap malam.
 on:
-  schedule:
-    - cron: "0 19 * * *" # 02:00 WIB
   workflow_dispatch:
     inputs:
       only:
