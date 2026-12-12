@@ -612,9 +612,9 @@ export async function checkGroqQuota(env) {
   keys.forEach((key, i) => {
     let maskedKey = "Invalid Key";
     if (key.length > 10) {
-      maskedKey = `${key.slice(0, 6)}...${key.slice(-4)}`;
+      maskedKey = `…${key.slice(-4)}`;
     } else {
-      maskedKey = `${key.slice(0, 2)}...`;
+      maskedKey = "…";
     }
     resultsMap.set(key, { index: i + 1, maskedKey, modelResults: [] });
   });

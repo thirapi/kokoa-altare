@@ -264,7 +264,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             // Nilai yang dilempar tidak selalu Error (mis. reject() tanpa argumen) —
             // normalisasi agar err.message selalu string (penyebab TypeError ".includes").
             const err = rawErr instanceof Error ? rawErr : new Error(String(rawErr ?? "unknown error"));
-            console.error(`[${name}] Error model ${model} [Key: ${keyShort}...]:`, err.message);
+            console.error(`[${name}] Error model ${model} [key #${keys.indexOf(key) + 1}]:`, err.message);
             tracer.add("llm", `${name}/${model}`, { ok: false, ms: Date.now() - tCall, error: String(err.message).slice(0, 160) });
             lastError = err;
             globalFailures++;

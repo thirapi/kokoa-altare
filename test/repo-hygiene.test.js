@@ -17,6 +17,15 @@ function walk(dir, out = []) {
 describe("repo hygiene", () => {
   const files = walk(".").filter((f) => !f.endsWith("package-lock.json"));
 
+  it("key Gemini lewat header, tidak di URL; log tidak mencetak potongan key", () => {
+    const src = files.filter((f) => f.startsWith("src/") || f.startsWith("server/"));
+    const inUrl = src.filter((f) => /generativelanguage\.googleapis\.com[^`"']*[?&]key=/.test(readFileSync(f, "utf8")));
+    expect(inUrl).toEqual([]);
+    const keyLog = src.filter((f) => /console\.(log|warn|error)\([^)]*key\.slice/i.test(readFileSync(f, "utf8"))
+      || /\[Key: \$\{keyShort\}/.test(readFileSync(f, "utf8")));
+    expect(keyLog).toEqual([]);
+  });
+
   it("tidak ada secret runner yang ter-hardcode", () => {
     const offenders = files.filter((f) => readFileSync(f, "utf8").includes("kokoa-runner-secret"));
     expect(offenders).toEqual([]);

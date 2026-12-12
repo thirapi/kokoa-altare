@@ -125,7 +125,7 @@ export function prepareGeminiContents(contents) {
 }
 
 export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   const sanitizedContents = prepareGeminiContents(contents);
 
@@ -251,7 +251,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     // (satu controller 25s untuk semua percobaan, jadi total tetap bounded).
     const response = await withNetworkRetry(() => fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(payload),
       signal: controller.signal,
     }));
@@ -294,9 +294,9 @@ export async function checkGeminiQuota(env) {
   keys.forEach((key, i) => {
     let maskedKey = "Invalid Key";
     if (key.length > 10) {
-      maskedKey = `${key.slice(0, 6)}...${key.slice(-4)}`;
+      maskedKey = `…${key.slice(-4)}`;
     } else {
-      maskedKey = `${key.slice(0, 2)}...`;
+      maskedKey = "…";
     }
     resultsMap.set(key, { index: i + 1, maskedKey, modelResults: [] });
   });
@@ -327,7 +327,7 @@ export async function checkGeminiQuota(env) {
 
     await Promise.all(chunk.map(async (task) => {
       const { key, model } = task;
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const payload = {
         contents: [{ role: "user", parts: [{ text: "ping" }] }],
         generationConfig: { maxOutputTokens: 1 },
@@ -339,7 +339,7 @@ export async function checkGeminiQuota(env) {
       try {
         const response = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
           body: JSON.stringify(payload),
           signal: controller.signal,
         });

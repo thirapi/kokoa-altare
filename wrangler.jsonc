@@ -10,7 +10,7 @@
 		"ALTARE_GATEWAY_URL": "https://cocoa.insm.web.id/",
 		// triggerDeveloperWorkflow men-dispatch kokoa-dev.yml di repo ini.
 		"GHA_DISPATCH_REPO": "thirapi/kokoa-altare",
-		"GROQ_ENABLED": "false",
+		"GROQ_ENABLED": "true",
 		"AI_PROVIDERS": "gemini,cerebras,openrouter,groq,workersai",
 		"GEMINI_MODELS": "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview",
 		"GROQ_MODELS": "openai/gpt-oss-20b,openai/gpt-oss-120b",

@@ -32,9 +32,9 @@ async function callGemini(env, prompt) {
   const models = (env.REVIEWER_MODELS || env.GEMINI_MODELS || "").split(",").map((m) => m.trim()).filter(Boolean);
   for (const model of models.slice(0, 2)) {
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         signal: AbortSignal.timeout(25000),
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: REVIEWER_PROMPT }] },
