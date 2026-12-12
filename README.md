@@ -1,19 +1,9 @@
----
-title: tg-bot-cocoa
-emoji: 🤖
-colorFrom: blue
-colorTo: purple
-sdk: docker
-app_port: 7860
----
-
-# tg-bot-cocoa
+# kokoa-altare
 
 AI processor untuk Telegram bot. Menerima request dari Cloudflare Worker, menjalankan agent loop dengan Gemini/Groq, dan mengembalikan hasil.
 
-> **kokoa-altare**: turunan `kokoa-agent` yang menjalankan tugas panjang di server Altare
-> (`server/altare.js`, deploy lewat `deploy/altare/deploy.sh`). Langkah pemasangan & cutover:
-> [`docs/MIGRATION-ALTARE.md`](docs/MIGRATION-ALTARE.md).
+> **kokoa-altare**: bot Cocoa mandiri (terpisah dari `kokoa-agent`) yang menjalankan tugas
+> panjang di server Altare. Setup & operasional: [`docs/ALTARE.md`](docs/ALTARE.md).
 
 ## Setup secret
 
