@@ -14,15 +14,17 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 SHA="$(git rev-parse --short HEAD)"
 echo ">> tes lokal"
-npm test --silent
+npm test --silent > /tmp/kokoa-altare-test.log 2>&1 || { tail -40 /tmp/kokoa-altare-test.log; exit 1; }
+grep -E "Tests +[0-9]" /tmp/kokoa-altare-test.log || true
 
 echo ">> kirim rilis $SHA ke $SSH_HOST"
 git archive --format=tar HEAD | ssh "$SSH_HOST" "set -e
   R=/opt/kokoa-altare/releases/$SHA
   rm -rf \"\$R\" && mkdir -p \"\$R\" && tar -x -C \"\$R\"
+  bash \"\$R/deploy/altare/setup.sh\"   # idempoten: Node, env, wrapper & conf supervisord
   cd \"\$R\" && npm ci --omit=dev --no-audit --no-fund --silent
   ln -sfn \"\$R\" /opt/kokoa-altare/current.new && mv -T /opt/kokoa-altare/current.new /opt/kokoa-altare/current
-  bash \"\$R/deploy/altare/setup.sh\" >/dev/null   # idempoten: pasang ulang conf & wrapper terbaru
+  supervisorctl reread >/dev/null && supervisorctl update kokoa-altare >/dev/null
   supervisorctl restart kokoa-altare
   ls -1dt /opt/kokoa-altare/releases/* | tail -n +4 | xargs -r rm -rf
   for i in 1 2 3 4 5 6 7 8 9 10; do
