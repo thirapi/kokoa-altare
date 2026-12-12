@@ -26,6 +26,11 @@ describe("repo hygiene", () => {
     expect(keyLog).toEqual([]);
   });
 
+  it("modul utama Worker hanya export default (workerd menolak export bernama non-handler)", () => {
+    const src = readFileSync("src/index.js", "utf8");
+    expect(src.match(/^export (?!default)/gm)).toBeNull();
+  });
+
   it("tidak ada secret runner yang ter-hardcode", () => {
     const offenders = files.filter((f) => readFileSync(f, "utf8").includes("kokoa-runner-secret"));
     expect(offenders).toEqual([]);
