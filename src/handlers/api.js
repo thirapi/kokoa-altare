@@ -30,7 +30,7 @@ export async function handleAPI(request, env, ctx) {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  // Hasil agent dari Vercel (POST oleh api/agent.js). Diantar persis seperti hasil Spaces:
+  // Hasil agent dari runtime HTTP (server Altare). Diantar persis seperti hasil Spaces:
   // simpan riwayat, kirim jawaban/approval, lepas lock, proses antrean.
   // Smoke test production (tanpa efek ke user). ?deep=1 menambah 1 panggilan LLM.
   if (path === "/api/selftest") {

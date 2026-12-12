@@ -8,7 +8,7 @@ import {
   sendTelegramMessage,
   deleteTelegramMessage,
 } from "../services/telegram.js";
-import { executeTool } from "../tools/executor.js";
+import { executeTool, dispatchRepo } from "../tools/executor.js";
 import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/harness.js";
 import { validateToolArgs, isReadOnlyTool } from "../agent/registry.js";
 import { detectScope, extractLatestUserText, recentUserTexts, isRepoTool } from "../agent/scope.js";
@@ -530,7 +530,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             await sendTelegramMessage(
               env.TELEGRAM_BOT_TOKEN,
               chatId,
-              `tugas ini butuh akses sistem yang lebih dalam. aku kerjakan di GitHub Actions ya...\n\nrepo: \`${escResult.repo || 'thirapi/kokoa-agent'}\`\n\nnanti hasilnya aku kabarin kalo udah selesai!`
+              `tugas ini butuh akses sistem yang lebih dalam. aku kerjakan di GitHub Actions ya...\n\nrepo: \`${escResult.repo || dispatchRepo(env)}\`\n\nnanti hasilnya aku kabarin kalo udah selesai!`
             );
           }
         }
@@ -638,7 +638,7 @@ async function autoEscalate(env, chatId, currentContents, iteration, functionCal
   const dispatchBody = {
     event_type: 'kokoa-dev-task',
     client_payload: {
-      target_repo: repo || 'thirapi/kokoa-agent',
+      target_repo: repo || dispatchRepo(env),
       instruction,
       mode: 'code',
       chat_id: chatId,
@@ -647,7 +647,7 @@ async function autoEscalate(env, chatId, currentContents, iteration, functionCal
     },
   };
 
-  const endpoint = 'repos/thirapi/kokoa-agent/dispatches';
+  const endpoint = `repos/${dispatchRepo(env)}/dispatches`;
   await callGitHubAPI(env, endpoint, 'POST', dispatchBody);
   return { contextId, repo, instruction };
 }

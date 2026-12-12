@@ -45,14 +45,18 @@ describe("repo hygiene", () => {
     expect(y).toMatch(/needs:\s*test/);
   });
 
-  it("deploy menyebar RUNNER_SECRET ke Worker & Space sebelum kode baru live", () => {
+  it("deploy menyebar RUNNER_SECRET ke Worker sebelum kode baru live, dan tes dulu", () => {
     const y = readFileSync(".github/workflows/deploy.yml", "utf8");
     const cf = y.indexOf("wrangler secret put RUNNER_SECRET");
-    const hf = y.indexOf("/api/spaces/thirapi/tg-bot-cocoa/secrets");
     expect(cf).toBeGreaterThan(-1);
-    expect(hf).toBeGreaterThan(-1);
     expect(cf).toBeLessThan(y.indexOf("npx wrangler deploy"));
-    expect(hf).toBeLessThan(y.indexOf("git push -f hf main"));
+    expect(y).toMatch(/needs:\s*test/);
+  });
+
+  it("Worker bot ini terpisah dari bot lama (nama & resource sendiri)", () => {
+    const w = readFileSync("wrangler.jsonc", "utf8");
+    expect(w).toMatch(/"name":\s*"kokoa-altare"/);
+    expect(w).not.toMatch(/"tg-bot-db"|"kokoa-memory"|ec0cd1d6be33497094d4c40ac8ac600f/);
   });
 
   it("web UI sudah tidak dibundel", () => {

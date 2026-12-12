@@ -1,5 +1,5 @@
 // Runtime Altare: server Node biasa (dijalankan supervisord di server Altare) yang
-// menerima job agent dari Worker dengan protokol yang sama seperti Vercel (api/agent.js):
+// menerima job agent dari Worker (POST /api/agent, hasil ke Worker /api/agent-result):
 //   POST /api/agent  (Bearer RUNNER_SECRET) -> 202, agent loop jalan di latar,
 //                    hasil dikirim ke Worker lewat POST /api/agent-result.
 //   GET  /api/agent, /health -> status (dipakai selftest Worker).

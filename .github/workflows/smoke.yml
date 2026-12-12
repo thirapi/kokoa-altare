@@ -4,7 +4,7 @@ name: Production Smoke Test
 # Otomatis setelah deploy berhasil; bisa juga dijalankan manual (deep = + 1 panggilan LLM).
 on:
   workflow_run:
-    workflows: ["Deploy Multi-Target"]
+    workflows: ["Deploy Worker"]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -22,7 +22,7 @@ jobs:
       - name: Call /api/selftest
         env:
           RUNNER_SECRET: ${{ secrets.RUNNER_SECRET }}
-          WORKER_URL: ${{ vars.WORKER_URL || 'https://tg-bot.thirapi.workers.dev' }}
+          WORKER_URL: ${{ vars.WORKER_URL || 'https://kokoa-altare.thirapi.workers.dev' }}
           DEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.deep && '1' || '0' }}
         run: |
           sleep 15 # beri waktu deploy menyebar

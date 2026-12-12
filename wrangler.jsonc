@@ -1,14 +1,14 @@
 {
-	"name": "tg-bot",
+	"name": "kokoa-altare",
 	"account_id": "73409557ccf9eb56ce8bcff165f5e044",
 	"main": "src/index.js",
 	"compatibility_date": "2026-06-01",
 	"vars": {
-		"WORKER_URL": "https://tg-bot.thirapi.workers.dev",
-		// Runtime utama untuk tugas panjang (server Altare, lihat docs/MIGRATION-ALTARE.md).
-		// Kosong = nonaktif, Worker langsung ke Vercel. Isi saat cutover, mis. https://cocoa.insm.web.id/api/agent
-		"ALTARE_AGENT_URL": "",
-		"VERCEL_AGENT_URL": "https://kokoa-agent.vercel.app/api/agent",
+		"WORKER_URL": "https://kokoa-altare.thirapi.workers.dev",
+		// Runtime untuk tugas panjang: server Altare lewat cloudflared (docs/ALTARE.md).
+		"ALTARE_AGENT_URL": "https://cocoa.insm.web.id/api/agent",
+		// triggerDeveloperWorkflow men-dispatch kokoa-dev.yml di repo ini.
+		"GHA_DISPATCH_REPO": "thirapi/kokoa-altare",
 		"GROQ_ENABLED": "false",
 		"AI_PROVIDERS": "gemini,cerebras,openrouter,groq,workersai",
 		"GEMINI_MODELS": "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview",
@@ -23,20 +23,20 @@
 	"vectorize": [
 		{
 			"binding": "VECTORIZE",
-			"index_name": "kokoa-memory"
+			"index_name": "kokoa-altare-memory"
 		}
 	],
 	"kv_namespaces": [
 		{
 			"binding": "CHAT_HISTORY",
-			"id": "ec0cd1d6be33497094d4c40ac8ac600f"
+			"id": "8bd3382c68744e93bf498edc93bf1e4d"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "tg-bot-db",
-			"database_id": "550b90e8-7fca-4a8a-bd82-3eea32953ba0"
+			"database_name": "kokoa-altare-db",
+			"database_id": "385b13a7-4bbe-4e15-811f-d009b70028b5"
 		}
 	],
   "triggers": {

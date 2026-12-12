@@ -18,7 +18,7 @@ if [ ! -f /etc/kokoa-altare/env ]; then
 # Isi RUNNER_SECRET dengan nilai yang SAMA dengan GitHub Secret RUNNER_SECRET.
 # Key provider (Gemini, dll) TIDAK disimpan di sini: Worker meneruskannya per job.
 RUNNER_SECRET=
-WORKER_URL=https://tg-bot.thirapi.workers.dev
+WORKER_URL=https://kokoa-altare.thirapi.workers.dev
 PORT=8090
 HOST=127.0.0.1
 ALTARE_MAX_JOBS=2
