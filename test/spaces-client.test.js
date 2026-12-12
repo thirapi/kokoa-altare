@@ -214,6 +214,24 @@ describe("watchdog tugas Vercel", () => {
     expect(db.markRemoteJobDone).toHaveBeenCalledWith(env, "9");
   });
 
+  it("tugas Altare umur 10 menit belum dianggap mati (batasnya 15 menit + pengantaran)", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    db.getStaleRemoteJobs.mockResolvedValueOnce([
+      { chat_id: "9", runtime: "altare", started_at: now - 600 },
+      { chat_id: "8", runtime: "vercel", started_at: now - 600 },
+    ]);
+    expect(await reapStaleRemoteJobs(env)).toBe(1);
+    expect(db.releaseChatLock).toHaveBeenCalledTimes(1);
+    expect(db.releaseChatLock).toHaveBeenCalledWith(env, "8");
+  });
+
+  it("tugas Altare lewat 17 menit dianggap mati", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    db.getStaleRemoteJobs.mockResolvedValueOnce([{ chat_id: "9", runtime: "altare", started_at: now - 1021 }]);
+    expect(await reapStaleRemoteJobs(env)).toBe(1);
+    expect(sendTelegramMessage).toHaveBeenCalledWith("000:TEST", "9", expect.stringContaining("17 menit"));
+  });
+
   it("cron menjalankan watchdog", async () => {
     await handleCron({ scheduledTime: Date.UTC(2026, 10, 9, 1, 7) }, env, fakeCtx());
     expect(db.getStaleRemoteJobs).toHaveBeenCalled();

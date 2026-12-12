@@ -86,14 +86,22 @@ async function pollSpacesResults(env, ctx) {
   }
 }
 
-// Watchdog: tugas di Vercel yang tidak memberi kabar > 6 menit (maxDuration 300 detik +
-// pengantaran) dianggap mati. User diberi tahu, lock & pesan progres dibersihkan.
-export async function reapStaleRemoteJobs(env, maxAgeSeconds = 360) {
+// Watchdog: tugas jarak jauh yang tidak memberi kabar melewati batas runtime-nya dianggap
+// mati (Vercel: 6 menit; Altare: batas loop + pengantaran). User diberi tahu, lock &
+// pesan progres dibersihkan.
+export async function reapStaleRemoteJobs(env, minAgeSeconds = 360) {
   const { getStaleRemoteJobs, markRemoteJobDone, releaseChatLock } = await import("../db/index.js");
   const { deleteTelegramMessage } = await import("../services/telegram.js");
-  const stale = await getStaleRemoteJobs(env, maxAgeSeconds);
+  const { staleAfterSeconds } = await import("../agent/runtime-limits.js");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const candidates = await getStaleRemoteJobs(env, minAgeSeconds);
+  // Kueri mengambil semua yang lebih tua dari batas terpendek; batas per runtime dicek di sini.
+  const stale = candidates.filter((job) =>
+    !Number.isFinite(Number(job.started_at))
+    || nowSec - Number(job.started_at) >= Math.max(minAgeSeconds, staleAfterSeconds(job.runtime, env)));
   for (const job of stale) {
     const chatId = job.chat_id;
+    const maxAgeSeconds = Math.max(minAgeSeconds, staleAfterSeconds(job.runtime, env));
     await markRemoteJobDone(env, chatId);
     if (await env.CHAT_HISTORY.get(`hdl:${chatId}`)) continue; // hasil sedang diantar
     const pid = await env.CHAT_HISTORY.get(`progress_msg:${chatId}`);

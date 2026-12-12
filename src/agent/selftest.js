@@ -79,6 +79,13 @@ export async function runSelftest(env, { deep = false, features = false } = {}) 
       const u = await callGitHubAPI(env, "user");
       return `login ${u.login}`;
     }),
+    check("altare:health", async () => {
+      if (!env.ALTARE_AGENT_URL) return "tidak dikonfigurasi";
+      const r = await fetch(env.ALTARE_AGENT_URL, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const h = await r.json();
+      return `${h.runtime} (${h.running}/${h.maxJobs} job)`;
+    }),
     check("vercel:health", async () => {
       if (!env.VERCEL_AGENT_URL) return "tidak dikonfigurasi";
       const r = await fetch(env.VERCEL_AGENT_URL, { signal: AbortSignal.timeout(15000) });

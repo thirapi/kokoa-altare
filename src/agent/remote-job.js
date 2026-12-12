@@ -6,8 +6,9 @@ import { ApprovalPending } from "./approval.js";
 import { buildDetachedEnv } from "./detached-env.js";
 import { runnerAuthHeaders } from "../utils/auth.js";
 import { createTracer } from "./trace.js";
+import { VERCEL_EXECUTION_TIMEOUT_MS } from "./runtime-limits.js";
 
-export const REMOTE_EXECUTION_TIMEOUT_MS = 270000; // < maxDuration Vercel 300 detik
+export const REMOTE_EXECUTION_TIMEOUT_MS = VERCEL_EXECUTION_TIMEOUT_MS; // < maxDuration Vercel 300 detik
 
 function captureApproval() {
   const box = {};
@@ -20,7 +21,7 @@ function captureApproval() {
 
 // job: { chatId, userPrompt, currentContents, historyLen, memories, tasks, mode, progressMsgId,
 //        workerUrl, config, resume?: { decision, snapshot } }
-export async function executeRemoteJob(job, platformEnv, { runtime = "vercel" } = {}) {
+export async function executeRemoteJob(job, platformEnv, { runtime = "vercel", executionTimeout = REMOTE_EXECUTION_TIMEOUT_MS } = {}) {
   const chatId = String(job.chatId);
   const env = buildDetachedEnv(platformEnv, job);
   const cap = captureApproval();
@@ -54,7 +55,7 @@ export async function executeRemoteJob(job, platformEnv, { runtime = "vercel" } 
     if (providers.length === 0) throw new Error("gak ada provider AI yang aktif di runtime " + runtime);
     const result = await runAgentLoop(contents, env, chatId, userPrompt, providers, contents.slice(0, historyLen),
       Date.now(), {
-        executionTimeout: REMOTE_EXECUTION_TIMEOUT_MS, iterationTimeout: 30000, runtime, tracer,
+        executionTimeout, iterationTimeout: 30000, runtime, tracer,
         resume, saveSnapshot: cap.saveSnapshot, notifyApproval: cap.notifyApproval,
       });
     const full = result.contents || contents;

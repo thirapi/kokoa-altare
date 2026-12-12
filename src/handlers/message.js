@@ -786,16 +786,19 @@ export async function processMessage(message, env, options = {}) {
       return 'fallthrough';
     };
 
-    // Vercel: maks 300 detik, egress bebas (Telegram/AI/GitHub/Worker lancar).
-    // Hasil dikirim balik ke Worker lewat /api/agent-result.
-    const runOnVercel = async () => {
+    // Runtime HTTP jarak jauh (protokol sama): Altare (server sendiri, tanpa batas 300 detik)
+    // dan Vercel (maks 300 detik). Keduanya menerima job, balas 202, lalu mengirim hasil
+    // ke Worker lewat /api/agent-result. Non-202 (mis. 503 Altare penuh) = coba runtime berikutnya.
+    const runOnHttpRuntime = async (name, url) => {
       let progressMsgId = null;
       try {
         const { sendTelegramMessage } = await import("../services/telegram.js");
         const sent = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳");
         progressMsgId = sent && sent.length > 0 && sent[0].message_id ? String(sent[0].message_id) : null;
         if (progressMsgId) {
-          await env.CHAT_HISTORY.put(`progress_msg:${chatId}`, progressMsgId, { expirationTtl: 600 });
+          // Harus hidup lebih lama dari batas watchdog runtime ini (Altare bisa ~17 menit).
+          const ttl = name === 'altare' ? 1500 : 600;
+          await env.CHAT_HISTORY.put(`progress_msg:${chatId}`, progressMsgId, { expirationTtl: ttl });
         }
         if (!mediaData) {
           await env.CHAT_HISTORY.put(`spaces_prompt:${chatId}`, userPrompt, { expirationTtl: 3600 }).catch(() => {});
@@ -806,7 +809,7 @@ export async function processMessage(message, env, options = {}) {
         const { runnerAuthHeaders } = await import("../utils/auth.js");
         const userParts = [{ text: userPrompt }];
         if (mediaData) userParts.push(mediaData);
-        const res = await fetch(env.VERCEL_AGENT_URL, {
+        const res = await fetch(url, {
           method: "POST",
           headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
           signal: AbortSignal.timeout(20000),
@@ -823,14 +826,14 @@ export async function processMessage(message, env, options = {}) {
             secrets: pickForwardedSecrets(env),
           }),
         });
-        if (res.status !== 202) throw new Error(`Vercel HTTP ${res.status}`);
+        if (res.status !== 202) throw new Error(`${name} HTTP ${res.status}`);
         shouldReleaseLock = false; // dilepas saat /api/agent-result mengantar hasil
         const { markRemoteJobStarted } = await import("../db/index.js");
-        await markRemoteJobStarted(env, chatId, "vercel", userPrompt);
-        console.log(`[Route] chat ${chatId} diproses di Vercel`);
+        await markRemoteJobStarted(env, chatId, name, userPrompt);
+        console.log(`[Route] chat ${chatId} diproses di ${name}`);
         return 'done';
       } catch (e) {
-        console.error(`[Route] Vercel gagal untuk chat ${chatId}:`, e.message);
+        console.error(`[Route] ${name} gagal untuk chat ${chatId}:`, e.message);
         if (progressMsgId) {
           const { deleteTelegramMessage } = await import("../services/telegram.js");
           await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, parseInt(progressMsgId)).catch(() => {});
@@ -840,9 +843,10 @@ export async function processMessage(message, env, options = {}) {
       }
     };
 
-    // Urutan runtime jarak jauh: Vercel -> HF Spaces -> (fallthrough) Worker.
+    // Urutan runtime jarak jauh: Altare -> Vercel -> HF Spaces -> (fallthrough) Worker.
     const runRemote = async () => {
-      if (env.VERCEL_AGENT_URL && (await runOnVercel()) === 'done') return 'done';
+      if (env.ALTARE_AGENT_URL && (await runOnHttpRuntime('altare', env.ALTARE_AGENT_URL)) === 'done') return 'done';
+      if (env.VERCEL_AGENT_URL && (await runOnHttpRuntime('vercel', env.VERCEL_AGENT_URL)) === 'done') return 'done';
       if (env.HF_SPACES_URL && (await runOnSpaces()) === 'done') return 'done';
       return 'fallthrough';
     };
@@ -857,7 +861,7 @@ export async function processMessage(message, env, options = {}) {
       ]);
     }
 
-    const hasRemote = !!(env.VERCEL_AGENT_URL || env.HF_SPACES_URL);
+    const hasRemote = !!(env.ALTARE_AGENT_URL || env.VERCEL_AGENT_URL || env.HF_SPACES_URL);
     const runtime = options.forceRuntime
       || chooseRuntime({ hasRemote, userPrompt, historyTexts: recentUserTexts(history, 3) });
     console.log(`[Route] chat ${chatId} -> ${runtime}`);

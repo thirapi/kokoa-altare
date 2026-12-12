@@ -199,11 +199,14 @@ export async function handleWebhook(request, env, ctx) {
         };
         let lockHandedOff = false; // true = lock dilepas oleh pengantar hasil Spaces
         try {
-          if (snap.runtime === "vercel" && env.VERCEL_AGENT_URL) {
+          // Lanjut di runtime HTTP tempat tugas itu mulai (Altare/Vercel).
+          const httpRuntimeUrl = snap.runtime === "altare" ? env.ALTARE_AGENT_URL
+            : snap.runtime === "vercel" ? env.VERCEL_AGENT_URL : null;
+          if (httpRuntimeUrl) {
             const { runnerAuthHeaders } = await import("../utils/auth.js");
             const { pickForwardedConfig, pickForwardedSecrets } = await import("../agent/detached-env.js");
             if (await env.CHAT_HISTORY.get(`hdl:${chatId}`)) await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
-            const r = await fetch(env.VERCEL_AGENT_URL, {
+            const r = await fetch(httpRuntimeUrl, {
               method: "POST",
               headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
               body: JSON.stringify({
@@ -213,10 +216,10 @@ export async function handleWebhook(request, env, ctx) {
               }),
               signal: AbortSignal.timeout(20000),
             });
-            if (r.status !== 202) throw new Error(`Vercel resume HTTP ${r.status}`);
+            if (r.status !== 202) throw new Error(`${snap.runtime} resume HTTP ${r.status}`);
             lockHandedOff = true; // dilepas saat /api/agent-result mengantar hasil
             const { markRemoteJobStarted } = await import("../db/index.js");
-            await markRemoteJobStarted(env, chatId, "vercel", snap.userPrompt || "(lanjutan setelah approval)");
+            await markRemoteJobStarted(env, chatId, snap.runtime, snap.userPrompt || "(lanjutan setelah approval)");
             return;
           }
           if (snap.runtime === "spaces" && env.HF_SPACES_URL) {

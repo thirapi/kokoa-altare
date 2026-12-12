@@ -209,6 +209,58 @@ describe("processMessage routing", () => {
   });
 });
 
+describe("dengan ALTARE_AGENT_URL", () => {
+  beforeEach(() => {
+    env.ALTARE_AGENT_URL = "https://cocoa.altare.test/api/agent";
+    env.VERCEL_AGENT_URL = "https://agent.vercel.test/api/agent";
+    env.WORKER_URL = "https://worker.test";
+  });
+  const callsTo = (host) => fetch.mock.calls.filter(([u]) => String(u).startsWith(host));
+  const reply = (status) => async (u) => {
+    const s = String(u);
+    if (s.includes("altare")) return new Response("{}", { status: status.altare });
+    if (s.includes("vercel")) return new Response("{}", { status: status.vercel ?? 202 });
+    return new Response("{}");
+  };
+  const repoTask = "tolong cek bug di repo thirapi/kokoa-agent";
+
+  it("tugas repo dikirim ke Altare lebih dulu (auth + job sama seperti Vercel)", async () => {
+    fetch.mockImplementation(reply({ altare: 202 }));
+    await processMessage(msg(repoTask), env);
+    const [[, init]] = callsTo("https://cocoa.altare.test");
+    expect(init.headers.Authorization).toBe(`Bearer ${env.RUNNER_SECRET}`);
+    expect(JSON.parse(init.body)).toMatchObject({ chatId: "5", userPrompt: repoTask, workerUrl: "https://worker.test" });
+    expect(callsTo("https://agent.vercel.test")).toHaveLength(0);
+    expect(processViaSpaces).not.toHaveBeenCalled();
+    expect(db.releaseChatLock).not.toHaveBeenCalled();
+    expect(db.markRemoteJobStarted).toHaveBeenCalledWith(env, "5", "altare", repoTask);
+  });
+
+  it("Altare penuh (503) -> Vercel", async () => {
+    fetch.mockImplementation(reply({ altare: 503 }));
+    await processMessage(msg(repoTask), env);
+    expect(callsTo("https://cocoa.altare.test")).toHaveLength(1);
+    expect(callsTo("https://agent.vercel.test")).toHaveLength(1);
+    expect(db.markRemoteJobStarted).toHaveBeenCalledWith(env, "5", "vercel", repoTask);
+  });
+
+  it("Altare mati (jaringan) -> Vercel", async () => {
+    fetch.mockImplementation(async (u) => {
+      if (String(u).includes("altare")) throw new TypeError("fetch failed");
+      return new Response("{}", { status: String(u).includes("vercel") ? 202 : 200 });
+    });
+    await processMessage(msg(repoTask), env);
+    expect(callsTo("https://agent.vercel.test")).toHaveLength(1);
+  });
+
+  it("hanya Altare (tanpa Vercel/HF) tetap dianggap punya runtime jarak jauh", async () => {
+    delete env.VERCEL_AGENT_URL; delete env.HF_SPACES_URL;
+    fetch.mockImplementation(reply({ altare: 202 }));
+    await processMessage(msg(repoTask), env);
+    expect(callsTo("https://cocoa.altare.test")).toHaveLength(1);
+  });
+});
+
 describe("notifikasi proses di jalur Worker", () => {
   const isProgress = (t) => t === "Cocoa sedang bekerja... ⏳";
 

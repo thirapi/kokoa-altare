@@ -1,3 +1,5 @@
+import { remoteLockTtlSeconds } from "../agent/runtime-limits.js";
+
 const MAX_ROWS_PER_CHAT = 60;
 
 export async function getHistory(env, chatId, limit = 40) {
@@ -397,10 +399,11 @@ export async function consumeGHAContext(env, id) {
 }
 
 // Runtime jarak jauh (Spaces 240s / Vercel 270s + pengantaran) butuh lock lebih lama.
-const LOCK_TTL_SECONDS = { remote: 330, worker: 60 };
+const LOCK_TTL_SECONDS = { worker: 60 };
 
 export async function acquireChatLock(env, chatId) {
-  const ttlSeconds = (env.HF_SPACES_URL || env.VERCEL_AGENT_URL) ? LOCK_TTL_SECONDS.remote : LOCK_TTL_SECONDS.worker;
+  const ttlSeconds = (env.HF_SPACES_URL || env.VERCEL_AGENT_URL || env.ALTARE_AGENT_URL)
+    ? remoteLockTtlSeconds(env) : LOCK_TTL_SECONDS.worker;
   const now = Math.floor(Date.now() / 1000);
   try {
     const existing = await env.DB.prepare(
