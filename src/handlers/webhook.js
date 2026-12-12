@@ -1,0 +1,506 @@
+import { RATE_LIMIT_SECONDS } from "../config.js";
+import { sendTelegramMessage } from "../services/telegram.js";
+import { processMessage } from "./message.js";
+import { checkGeminiQuota } from "../services/gemini.js";
+import { checkGroqQuota } from "../services/groq.js";
+import { clearHistory, acquireChatLock, releaseChatLock } from "../db/index.js";
+import { logError, getRecentErrors } from "../utils/logger.js";
+import { isValidTelegramWebhook } from "../utils/auth.js";
+import { getChatState, markUpdateSeen } from "../db/chat-state.js";
+
+// Identitas bot sendiri (untuk filter mention grup: hanya balas kalau BOT yang di-tag,
+// bukan saat user tag orang lain). Di-cache 7 hari di KV; bisa dioverride via BOT_USERNAME.
+async function getBotIdentity(env) {
+  if (env.BOT_USERNAME) {
+    return { username: String(env.BOT_USERNAME).replace(/^@/, "").toLowerCase(), id: null };
+  }
+  try {
+    const cached = await env.CHAT_HISTORY.get("bot_identity");
+    if (cached) return JSON.parse(cached);
+  } catch (_) {}
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getMe`, {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`getMe HTTP ${res.status}`);
+  const data = await res.json();
+  const ident = {
+    username: (data.result?.username || "").toLowerCase(),
+    id: data.result?.id ?? null,
+  };
+  if (!ident.username) throw new Error("getMe tanpa username");
+  try {
+    await env.CHAT_HISTORY.put("bot_identity", JSON.stringify(ident), { expirationTtl: 7 * 24 * 3600 });
+  } catch (_) {}
+  return ident;
+}
+
+// Cek apakah pesan grup memang men-tag BOT (bukan orang lain).
+// Dipisah agar bisa di-unit-test.
+export function isBotMentioned(message, botIdent) {
+  const text = message.text || message.caption || "";
+  if (message.reply_to_message?.from?.is_bot) return true;
+  const entities = message.entities || message.caption_entities || [];
+  if (botIdent?.username) {
+    if (text.toLowerCase().includes("@" + botIdent.username)) return true;
+    if (botIdent.id && entities.some(e => e.type === "text_mention" && String(e.user?.id) === String(botIdent.id))) {
+      return true;
+    }
+    return false;
+  }
+  // Fallback longgar bila identitas bot tak diketahui
+  return text.includes("@") || entities.some(e => e.type === "mention" || e.type === "text_mention");
+}
+
+export async function handleWebhook(request, env, ctx) {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", { status: 405 });
+  }
+
+  // Tolak update palsu: Telegram mengirim header ini bila setWebhook pakai secret_token.
+  if (!isValidTelegramWebhook(request, env)) {
+    console.warn("[Webhook] Rejected: invalid X-Telegram-Bot-Api-Secret-Token");
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  try {
+    const payload = await request.json();
+    let message = payload.message || payload.edited_message;
+    const updateId = payload.update_id;
+
+    if (payload.callback_query) {
+      const cb = payload.callback_query;
+      message = {
+        chat: cb.message.chat,
+        from: cb.from,
+        text: cb.data,
+        message_id: cb.message.message_id,
+        isCallback: true, // tombol inline = invokasi eksplisit, lewati filter mention grup
+      };
+      // Hilangkan spinner loading di tombol yang diklik (fire-and-forget)
+      ctx.waitUntil(
+        fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callback_query_id: cb.id }),
+        }).catch(() => {})
+      );
+    }
+
+    if (!message || !message.chat || !message.chat.id) {
+      return new Response("OK", { status: 200 });
+    }
+
+    const chatId = String(message.chat.id);
+    const senderId = message.from ? String(message.from.id) : "";
+
+    const allowedIds = (env.ALLOWED_USER_ID || "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    // Normalisasi ID: Hapus "-100" jika supergroup untuk kecocokan toleran
+    const normalizeId = (idStr) => idStr.replace(/^-100/, "-");
+    const normChatId = normalizeId(chatId);
+    const normSenderId = normalizeId(senderId);
+
+    const isAllowed = allowedIds.some((id) => {
+      const normAllowed = normalizeId(id);
+      return normAllowed === normChatId || normAllowed === normSenderId || id === chatId || id === senderId;
+    });
+
+    if (!isAllowed) {
+      console.warn(`Unauthorized access: chatId=${chatId}, senderId=${senderId}. Allowed: ${allowedIds.join(", ")}`);
+      return new Response("OK", { status: 200 });
+    }
+
+    // Jika pesan dari Grup / Supergroup, respon jika BOT di-mention/di-reply, atau command eksplisit.
+    // Tag ke orang lain (misal @pacar) TIDAK boleh men-trigger bot.
+    const isGroup = message.chat.type === "group" || message.chat.type === "supergroup";
+    if (isGroup) {
+      const text = message.text || message.caption || "";
+      const botIdent = await getBotIdentity(env).catch(() => null);
+      const isMentioned = isBotMentioned(message, botIdent);
+      const _lc = text.trim().toLowerCase();
+      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build";
+      if (!isMentioned && !isExplicitCommand && !message.isCallback) {
+        return new Response("OK", { status: 200 });
+      }
+    }
+
+    const chatState = await getChatState(env, chatId);
+    const lastUpdateId = chatState.lastUpdateId;
+    if (lastUpdateId === String(updateId)) {
+      console.log(`Duplicate update ${updateId} for chat ${chatId}, skipping.`);
+      return new Response("OK", { status: 200 });
+    }
+
+    let text = message.text || message.caption || "";
+    let normalizedText = text.trim().toLowerCase();
+
+    // Tombol approval ✅/❌ untuk tool berisiko (suspend → resume loop)
+    if (normalizedText.startsWith("approve:") || normalizedText.startsWith("deny:")) {
+      const sepIdx = normalizedText.indexOf(":");
+      const decision = normalizedText.slice(0, sepIdx);
+      const approvalId = normalizedText.slice(sepIdx + 1).trim();
+      ctx.waitUntil((async () => {
+        const { loadApproval, saveApproval } = await import("../agent/approval.js");
+        // KV eventually-consistent: snapshot yang baru disimpan bisa belum
+        // terbaca (hingga ~60 detik). Retry dulu sebelum vonis kedaluwarsa.
+        let approval = await loadApproval(env, approvalId);
+        for (let i = 0; i < 2 && !approval; i++) {
+          await new Promise(r => setTimeout(r, 3000));
+          approval = await loadApproval(env, approvalId);
+        }
+        if (!approval || !approval.snapshot) {
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "approval-nya udah kedaluwarsa wkwk (berlaku 1 jam). kirim ulang aja perintahnya");
+          return;
+        }
+        // Sudah diproses (ketuk ganda / callback ganda dari Telegram) —
+        // JANGAN vonis kedaluwarsa, cukup beri tahu.
+        if (approval.status === "approved" || approval.status === "denied") {
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+            `yang ini udah aku proses tadi (${approval.status === "approved" ? "lanjut" : "batal"}) wkwk. tunggu hasilnya ya, atau ketuk tombol approval yang paling baru kalo ada`);
+          return;
+        }
+        if (approval.status !== "pending") {
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "approval-nya udah kedaluwarsa wkwk (berlaku 1 jam). kirim ulang aja perintahnya");
+          return;
+        }
+        const acquired = await acquireChatLock(env, chatId);
+        if (!acquired) {
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "bentar, masih ada yg jalan. klik lagi tombolnya abis ini ya");
+          return;
+        }
+        // Tandai consumed (BUKAN hapus) agar ketukan ganda Telegram tidak
+        // divonis "kedaluwarsa". Record hidup 5 menit untuk jendela double-tap.
+        await saveApproval(env, approvalId,
+          { status: decision === "approve" ? "approved" : "denied", snapshot: approval.snapshot }, 300);
+        // Copot tombol dari pesan yang diketuk agar tidak diketuk ulang (best-effort).
+        if (message.message_id) {
+          try {
+            await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: Number(chatId),
+                message_id: message.message_id,
+                reply_markup: { inline_keyboard: [] },
+              }),
+            });
+          } catch (_) {}
+        }
+        const snap = approval.snapshot;
+        const resume = {
+          contents: snap.contents,
+          historyLen: snap.historyLen || 0,
+          pendingTool: snap.pending || null,
+          grantedKey: decision === "approve" ? snap.pending?.key : null,
+          deniedKey: decision === "deny" ? snap.pending?.key : null,
+        };
+        let lockHandedOff = false; // true = lock dilepas oleh pengantar hasil Spaces
+        try {
+          if (snap.runtime === "vercel" && env.VERCEL_AGENT_URL) {
+            const { runnerAuthHeaders } = await import("../utils/auth.js");
+            const { pickForwardedConfig, pickForwardedSecrets } = await import("../agent/detached-env.js");
+            if (await env.CHAT_HISTORY.get(`hdl:${chatId}`)) await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
+            const r = await fetch(env.VERCEL_AGENT_URL, {
+              method: "POST",
+              headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
+              body: JSON.stringify({
+                chatId: String(snap.chatId || chatId), workerUrl: env.WORKER_URL || new URL(request.url).origin,
+                config: pickForwardedConfig(env), secrets: pickForwardedSecrets(env),
+                resume: { approvalId, decision, snapshot: snap },
+              }),
+              signal: AbortSignal.timeout(20000),
+            });
+            if (r.status !== 202) throw new Error(`Vercel resume HTTP ${r.status}`);
+            lockHandedOff = true; // dilepas saat /api/agent-result mengantar hasil
+            const { markRemoteJobStarted } = await import("../db/index.js");
+            await markRemoteJobStarted(env, chatId, "vercel", snap.userPrompt || "(lanjutan setelah approval)");
+            return;
+          }
+          if (snap.runtime === "spaces" && env.HF_SPACES_URL) {
+            const { runnerAuthHeaders } = await import("../utils/auth.js");
+            const r = await fetch(`${env.HF_SPACES_URL}/api/resume`, {
+              method: "POST",
+              headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
+              body: JSON.stringify({ approvalId, decision, snapshot: snap }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!r.ok) throw new Error(`Spaces resume HTTP ${r.status}`);
+            // Daftarkan sebagai pending agar poll/cron mengambil hasilnya (koneksi
+            // Spaces -> Worker tidak bisa diandalkan). Lock dilepas saat hasil diantar.
+            const { addPendingSpace } = await import("../db/index.js");
+            await addPendingSpace(env, chatId);
+            lockHandedOff = true;
+            await env.CHAT_HISTORY.delete(`callback_done:${chatId}`).catch(() => {});
+            await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
+            const { pollSpacesResult } = await import("../services/spaces-poll.js");
+            await pollSpacesResult(env, chatId, null);
+            return;
+          }
+          const { runAgentLoop, buildProviderConfigs } = await import("./message.js");
+          const providerConfigs = await buildProviderConfigs(env);
+          const result = await runAgentLoop(
+            snap.contents, env, String(snap.chatId || chatId), snap.userPrompt || "",
+            providerConfigs, [], Date.now(),
+            { runtime: "worker", resume }
+          );
+          const { addHistory, trimHistory } = await import("../db/index.js");
+          const { markdownToRichHtml } = await import("../utils/formatter.js");
+          const fullContents = result.contents || snap.contents;
+          const newContent = fullContents.slice(snap.historyLen || 0);
+          if (newContent.length > 0) {
+            const cleaned = newContent.map(c => ({
+              role: c.role,
+              parts: (c.parts || []).map(p => p.inline_data ? { text: `[Media: ${p.inline_data.mime_type}]` } : p),
+            }));
+            await addHistory(env, String(snap.chatId || chatId), cleaned);
+            await trimHistory(env, String(snap.chatId || chatId), 10);
+          }
+          if (result.escalationTriggered) {
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "tugas ini butuh akses sistem yang lebih dalam. aku kerjakan di GitHub Actions ya...");
+          } else if (result.finalText) {
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, markdownToRichHtml(result.finalText));
+          } else {
+            const { noFinalTextMessage } = await import("../utils/net.js");
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, noFinalTextMessage(result));
+          }
+        } catch (e) {
+          console.error("[Approval] Resume failed:", e);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "yah gagal lanjutin tugasnya... coba kirim ulang ya!");
+        } finally {
+          if (!lockHandedOff) await releaseChatLock(env, chatId);
+        }
+      })());
+      await markUpdateSeen(env, chatId, updateId);
+      return new Response("OK", { status: 200 });
+    }
+
+    // Command /skill <nama> [prompt]: paksa skill tertentu untuk pesan ini (+10 menit ke depan)
+    if (normalizedText.startsWith("/skill")) {
+      const { getSkill, setForcedSkill, SKILLS } = await import("../agent/skills.js");
+      const parts = text.trim().split(/\s+/);
+      const skillName = (parts[1] || "").toLowerCase();
+      const skill = getSkill(skillName);
+      if (!skill) {
+        const names = SKILLS.map(s => s.name).join(", ");
+        ctx.waitUntil(sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN, chatId,
+          `skillnya ga ketemu bjir. yg ada: ${names}. contoh: /skill review-pr tolong review pr 42 di thirapi/kokoa-agent`
+        ));
+        await markUpdateSeen(env, chatId, updateId);
+        return new Response("OK", { status: 200 });
+      }
+      await setForcedSkill(env, chatId, skill.name);
+      const remainder = parts.slice(2).join(" ").trim();
+      if (!remainder) {
+        ctx.waitUntil((async () => {
+          await markUpdateSeen(env, chatId, updateId);
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN, chatId,
+            `skill ${skill.name} aktif 10 menit ke depan wkwk. tinggal kirim aja maumu apa`
+          );
+        })());
+        return new Response("OK", { status: 200 });
+      }
+      if (message.text) message.text = remainder;
+      if (message.caption) message.caption = remainder;
+      text = remainder;
+      normalizedText = text.trim().toLowerCase();
+    }
+
+    // Command /plan (kunci read-only) / /build (buka full akses)
+    if (normalizedText === "/plan" || normalizedText === "/build") {
+      const mode = normalizedText === "/plan" ? "plan" : "build";
+      ctx.waitUntil((async () => {
+        const { setAgentMode } = await import("../agent/mode.js");
+        await setAgentMode(env, chatId, mode);
+        await markUpdateSeen(env, chatId, updateId);
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN, chatId,
+          mode === "plan"
+            ? "mode plan aktif wkwk. aku cuma observasi + analisis dulu, ga akan utak-atik apa2. santai aja kirim maumu apa"
+            : "mode build aktif gass!! aku bisa eksekusi penuh lagi. mau kerjain apa?"
+        );
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/start" || normalizedText === "/reset") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        await clearHistory(env, chatId);
+        await releaseChatLock(env, chatId);
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          "oke, memorinya udh aku hapus ya. yuk kita mulai obrolan baru lagi, mau bahas apa nih?",
+        );
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/help" || normalizedText === "/menu") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        const helpMsg =
+          "<b>Halo! Pilih menu cepat di bawah ini atau ketik langsung permintaanmu:</b>";
+        const inlineKeyboard = {
+          inline_keyboard: [
+            [
+              { text: "📊 Status Kuota", callback_data: "/quota" },
+              { text: "🔄 Reset Chat", callback_data: "/reset" }
+            ],
+            [
+              { text: "📝 Mode Plan", callback_data: "/plan" },
+              { text: "🔨 Mode Build", callback_data: "/build" }
+            ],
+            [
+              { text: "🔍 Skill: Review PR", callback_data: "/skill review-pr" },
+              { text: "📋 Skill: Trello", callback_data: "/skill trello-triage" }
+            ],
+            [
+              { text: "🗺️ Skill: Repo Tour", callback_data: "/skill repo-tour" },
+              { text: "🐞 Debug Logs", callback_data: "/logs" }
+            ],
+            [
+              { text: "🔓 Unblock Cooldown", callback_data: "/unblock" }
+            ]
+          ]
+        };
+        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, inlineKeyboard);
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/unblock") {
+      ctx.waitUntil((async () => {
+        try {
+          await markUpdateSeen(env, chatId, updateId);
+          const geminiKeys = (env.GEMINI_API_KEYS || "").split(",").map((k) => k.trim()).filter(Boolean);
+          const groqKeys = (env.GROQ_API_KEY || "").split(",").map((k) => k.trim()).filter(Boolean);
+          const allKeys = [...geminiKeys, ...groqKeys];
+          const deletePromises = allKeys.map(key => env.CHAT_HISTORY.delete(`cooldown:${key.slice(-6)}`));
+          await Promise.all([
+            ...deletePromises,
+            releaseChatLock(env, chatId),
+          ]);
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "oke, semua status yang macet udh direset ya! aku siap lagi nih",
+          );
+        } catch (err) {
+          console.error("Unblock Error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "aduh, gagal reset blacklist nih...");
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    // /retry: ulangi tugas terakhir (prompt teks terakhir yang dikirim ke runtime jarak jauh).
+    if (normalizedText === "/retry") {
+      const last = await env.CHAT_HISTORY.get(`spaces_prompt:${chatId}`);
+      if (!last) {
+        ctx.waitUntil(sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "ga ada tugas terakhir yang bisa diulang wkwk"));
+        return new Response("OK", { status: 200 });
+      }
+      message = { ...message, text: last, caption: undefined, photo: undefined, voice: undefined };
+      text = last;
+      normalizedText = last.trim().toLowerCase();
+    }
+
+    // /trace: jejak langkah demi langkah tugas terakhir (LLM, tool, approval, durasi).
+    if (normalizedText === "/trace") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        const { getLatestTaskTrace } = await import("../db/index.js");
+        const { formatTrace } = await import("../agent/trace.js");
+        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatTrace(await getLatestTaskTrace(env, chatId)));
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/logs" || normalizedText === "/error" || normalizedText === "/debug") {
+      ctx.waitUntil((async () => {
+        try {
+          await markUpdateSeen(env, chatId, updateId);
+          const errors = await getRecentErrors(env, chatId, 10);
+          if (errors.length === 0) {
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "belum ada error yg tercatat.");
+            return;
+          }
+          const lines = errors.map((e, i) => {
+            const time = new Date(e.timestamp).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
+            return `${i + 1}. [${time}] (${e.context})\n   ${e.message}`;
+          });
+          const msg = `<b>error log terbaru:</b>\n\n${lines.join("\n\n")}`;
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg);
+        } catch (err) {
+          console.error("Logs fetch error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal ambil log error.");
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/quota" || normalizedText === "/keys") {
+      ctx.waitUntil((async () => {
+        try {
+          await markUpdateSeen(env, chatId, updateId);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "sip, tunggu bentar ya! aku cek dulu status koneksinya...");
+          const geminiStatus = env.GEMINI_API_KEYS ? await checkGeminiQuota(env) : "";
+          const groqStatus = env.GROQ_API_KEY ? await checkGroqQuota(env) : "";
+          const quotaStatus = [geminiStatus, groqStatus].filter(Boolean).join("\n\n");
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, quotaStatus);
+        } catch (err) {
+          console.error("Quota Check Error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "aduh, ada eror pas lagi cek kuota. coba lagi nanti ya!");
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    const lastReqTimeStr = chatState.lastRequestAt != null ? String(chatState.lastRequestAt) : null;
+    const now = Date.now();
+    if (lastReqTimeStr) {
+      const lastReqTime = parseInt(lastReqTimeStr);
+      if (now - lastReqTime < RATE_LIMIT_SECONDS * 1000) {
+        console.log(`Chat ${chatId} hit rate limit cooldown, skipping.`);
+        return new Response("OK", { status: 200 });
+      }
+    }
+
+    const acquired = await acquireChatLock(env, chatId);
+    if (!acquired) {
+      console.log(`Chat ${chatId} locked (D1), queueing message.`);
+      await env.CHAT_HISTORY.put(`pending:${chatId}`, JSON.stringify({
+        updateId, text: message.text, caption: message.caption,
+        photo: message.photo, voice: message.voice,
+        timestamp: Date.now(),
+      }), { expirationTtl: 300 });
+      ctx.waitUntil(sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "oke, pesanmu masuk antrian ya! bentar aku selesain dulu yg sebelumnya, nanti langsung aku bales.",
+      ));
+      return new Response("OK", { status: 200 });
+    }
+
+    await markUpdateSeen(env, chatId, updateId, { requestAt: now });
+
+    const requestUrl = new URL(request.url);
+    const workerUrl = requestUrl.origin;
+    const dynamicEnv = { ...env, WORKER_URL: workerUrl };
+
+    ctx.waitUntil(processMessage(message, dynamicEnv));
+
+    return new Response("OK", { status: 200 });
+
+  } catch (err) {
+    console.error("Critical Webhook Error:", err);
+    await logError(env, "global", "webhook", err).catch(() => {});
+    return new Response("OK", { status: 200 });
+  }
+}
