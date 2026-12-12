@@ -1,3 +1,4 @@
+import { providerTimeoutMs } from "./openai-compat.js";
 import { relevantMemoriesBlock } from "../agent/semantic-memory.js";
 import { INJECTION_GUARD_PROMPT } from "../agent/injection.js";
 import { githubTools, spacesTools, trelloTools } from "../tools/definitions.js";
@@ -534,7 +535,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
     max_tokens: 2048,
   });
 
-  const sendOnce = async (payload, timeoutMs = 25000) => {
+  const sendOnce = async (payload, timeoutMs = providerTimeoutMs(env)) => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {

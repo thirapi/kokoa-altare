@@ -11,7 +11,10 @@
     "db:init": "wrangler d1 execute kokoa-altare-db --file=src/db/schema.sql",
     "db:init:local": "wrangler d1 execute kokoa-altare-db --local --file=src/db/schema.sql",
     "test": "vitest run",
-    "eval": "node evals/run.js"
+    "eval": "node evals/run.js",
+    "altare": "node --env-file=.env server/altare.js",
+    "e2e": "node scripts/e2e-altare.js --keys .env",
+    "deploy:altare": "bash deploy/altare/deploy.sh"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1"

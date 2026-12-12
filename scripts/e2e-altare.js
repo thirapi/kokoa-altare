@@ -93,6 +93,8 @@ async function say(text) {
 }
 
 const strip = (s) => String(s).replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+// Balasan error bot ("yah eror...", "kelamaan...") tidak boleh dihitung lulus.
+const isErrorReply = (out) => out.some((o) => /yah eror|kelamaan|gak ada provider/i.test(strip(o.text.join(" "))) || o.text.length === 0);
 const scenarios = [
   { name: "sapaan", steps: ["haii cocoa"] , check: (out) => out[0].text.length > 0 },
   { name: "memori lintas pesan", steps: ["tolong inget ya, nama panggilanku Pipiq dan aku suka kopi susu", "siapa nama panggilanku dan minuman favoritku?"],
@@ -113,7 +115,7 @@ for (const sc of scenarios) {
     console.log(`\n▶ ${step}\n  ⏱ ${(res.ms / 1000).toFixed(1)}s\n  ◀ ${strip(res.text.join(" | ")).slice(0, 400) || "(tidak ada balasan)"}`);
   }
   let ok = false;
-  try { ok = !!sc.check(out); } catch (e) { console.log("  cek error:", e.message); }
+  try { ok = !isErrorReply(out) && !!sc.check(out); } catch (e) { console.log("  cek error:", e.message); }
   console.log(`  ${ok ? "✅ LULUS" : "❌ GAGAL"}: ${sc.name}`);
   if (!ok) failed++;
 }

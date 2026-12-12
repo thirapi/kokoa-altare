@@ -215,7 +215,10 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         cooldownStatuses.filter(item => item.isGloballyDown).map(item => item.key)
       );
 
-      let activeModels = models.filter((m) => !blacklistedModels.has(m));
+      // Model yang baru saja timeout (lambat) dilewati beberapa menit, kecuali semuanya lambat.
+      const slowFlags = await Promise.all(models.map((m) => env.CHAT_HISTORY.get(`slow_model:${name}:${m}`).catch(() => null)));
+      const notSlow = models.filter((_, i) => !slowFlags[i]);
+      let activeModels = (notSlow.length ? notSlow : models).filter((m) => !blacklistedModels.has(m));
       if (activeModels.length === 0) continue;
 
       outerLoop: for (const model of activeModels) {
@@ -296,6 +299,22 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             if (name === 'gemini' && (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("429"))) {
               blacklistedModels.add(model);
               break;
+            }
+
+            // Timeout = model sedang lambat (mis. gemini-3.6-flash), bukan key yang salah.
+            // Ganti MODEL dengan key yang sama; jangan cooldown key (kalau key cuma satu,
+            // seluruh provider ikut mati padahal model lain sehat).
+            if (/Request Timeout|TIMEOUT_TRIGGER|GROQ_TIMEOUT/.test(errMsg)) {
+              blacklistedModels.add(model);
+              await env.CHAT_HISTORY.put(`slow_model:${name}:${model}`, "1", { expirationTtl: 300 }).catch(() => {});
+              break;
+            }
+
+            // 402 / payment_required = kuota akun habis: key tidak berguna sampai diisi ulang.
+            if (/\b402\b|payment_required|Payment required/i.test(errMsg)) {
+              blacklistedKeysGlobal.add(key);
+              await env.CHAT_HISTORY.put(`cooldown:${keyShort}`, "1", { expirationTtl: 3600 });
+              continue;
             }
 
             const isRetryable = errMsg.includes("TIMEOUT_TRIGGER") ||

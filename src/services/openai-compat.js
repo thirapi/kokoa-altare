@@ -7,6 +7,11 @@ import { withNetworkRetry } from "../utils/net.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 
 const REQUEST_TIMEOUT_MS = 25000;
+// Timeout satu request ke provider. Worker: 25 detik; host Altare menaikkannya lewat env.
+export function providerTimeoutMs(env) {
+  const n = Number(env?.PROVIDER_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 5000 ? n : REQUEST_TIMEOUT_MS;
+}
 
 export async function buildOpenAIPayload(model, contents, env, chatId, { temperature = 0.7 } = {}) {
   const latestText = extractLatestUserText(contents);
@@ -24,9 +29,9 @@ export async function buildOpenAIPayload(model, contents, env, chatId, { tempera
 }
 
 // POST JSON ke endpoint /chat/completions yang kompatibel OpenAI.
-export async function postChatCompletions(url, headers, payload, errorPrefix) {
+export async function postChatCompletions(url, headers, payload, errorPrefix, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let response;
   try {
     response = await withNetworkRetry(() => fetch(url, {
@@ -52,7 +57,7 @@ export async function postChatCompletions(url, headers, payload, errorPrefix) {
 export async function fetchOpenRouterGenerate(model, key, contents, env, chatId) {
   const payload = await buildOpenAIPayload(model, contents, env, chatId);
   const data = await postChatCompletions("https://openrouter.ai/api/v1/chat/completions",
-    { Authorization: `Bearer ${key}` }, payload, "OPENROUTER_API_ERROR");
+    { Authorization: `Bearer ${key}` }, payload, "OPENROUTER_API_ERROR", providerTimeoutMs(env));
   return convertGroqResponse(data);
 }
 
@@ -60,7 +65,7 @@ export async function fetchOpenRouterGenerate(model, key, contents, env, chatId)
 export async function fetchCerebrasGenerate(model, key, contents, env, chatId) {
   const payload = await buildOpenAIPayload(model, contents, env, chatId);
   const data = await postChatCompletions("https://api.cerebras.ai/v1/chat/completions",
-    { Authorization: `Bearer ${key}` }, payload, "CEREBRAS_API_ERROR");
+    { Authorization: `Bearer ${key}` }, payload, "CEREBRAS_API_ERROR", providerTimeoutMs(env));
   return convertGroqResponse(data);
 }
 
@@ -85,7 +90,7 @@ export async function fetchWorkersAIGenerate(model, key, contents, env, chatId) 
   } else {
     data = await postChatCompletions(
       `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/ai/v1/chat/completions`,
-      { Authorization: `Bearer ${key}` }, payload, "WORKERS_AI_ERROR");
+      { Authorization: `Bearer ${key}` }, payload, "WORKERS_AI_ERROR", providerTimeoutMs(env));
   }
   if (!data?.choices) throw new Error(`WORKERS_AI_ERROR: respons tidak dikenal`);
   return convertGroqResponse(data);

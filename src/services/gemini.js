@@ -1,3 +1,4 @@
+import { providerTimeoutMs } from "./openai-compat.js";
 import { relevantMemoriesBlock } from "../agent/semantic-memory.js";
 import { INJECTION_GUARD_PROMPT } from "../agent/injection.js";
 import { githubTools, spacesTools, trelloTools } from "../tools/definitions.js";
@@ -244,7 +245,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     },
   };
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  const timeoutId = setTimeout(() => controller.abort(), providerTimeoutMs(env));
 
   try {
     // NAT HF kadang me-RST TLS di percobaan pertama — retry cepat di sini

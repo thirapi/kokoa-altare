@@ -23,6 +23,7 @@ export const ALTARE_DEFAULTS = {
   MAX_AGENT_ITERATIONS: "80",
   MAX_HISTORY: "40",                   // pesan riwayat per chat (Worker: 10)
   LOCK_TTL_SECONDS: "660",             // > EXECUTION_TIMEOUT_MS + pengiriman
+  PROVIDER_REQUEST_TIMEOUT_MS: "60000", // satu request ke provider AI (Worker: 25 detik)
 };
 
 // URL runtime jarak jauh tidak boleh aktif di sini: Altare sendiri yang mengerjakan.

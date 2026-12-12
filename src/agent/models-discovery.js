@@ -7,7 +7,7 @@ export async function fetchLiveGroqModels(apiKey) {
     const data = await res.json();
     return (data.data || [])
       .map((m) => m.id)
-      .filter((id) => !id.includes("whisper") && !id.includes("guard") && !id.includes("vision"));
+      .filter((id) => !/whisper|guard|vision|tts|orpheus|playai/i.test(id));
   } catch (_) {
     return null;
   }
@@ -79,7 +79,7 @@ export async function getValidModelsForProvider(providerName, apiKey, defaultMod
     // Gemini: saring daftar konfigurasi dengan yang benar-benar hidup.
     // Model pensiun (mis. gemini-2.5-flash) otomatis terbuang tanpa perlu
     // update kode. Kalau irisannya kosong, pakai fallback (rotasi 404 yang urus).
-    if (providerName === "gemini" || providerName === "cerebras") {
+    if (providerName === "gemini" || providerName === "cerebras" || providerName === "groq") {
       const alive = fallbackModels.filter((m) => liveModels.includes(m));
       if (alive.length > 0) {
         try {
