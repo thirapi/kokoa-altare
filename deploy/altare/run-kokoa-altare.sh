@@ -9,4 +9,4 @@ set +a
 cd /opt/kokoa-altare/current
 # RAM container 4 GiB dipakai bersama MariaDB, Grafana, komunikasi, dll.
 # Batasi heap supaya kebocoran memori tidak memicu OOMKill seluruh container.
-exec /usr/bin/node --max-old-space-size="${KOKOA_MAX_HEAP_MB:-768}" server/altare.js
+exec /opt/node/bin/node --max-old-space-size="${KOKOA_MAX_HEAP_MB:-768}" server/altare.js

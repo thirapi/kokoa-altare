@@ -40,9 +40,16 @@ import {
 import { callGitHubAPI } from "../services/github.js";
 import { webSearch, webFetch } from "../services/search.js";
 
+function envNumber(env, key) {
+  const n = Number(env?.[key]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export async function runAgentLoop(currentContents, env, chatId, userPrompt, providerConfigs, history, startTime, options = {}) {
-  const maxTime = options.executionTimeout || EXECUTION_TIMEOUT;
-  const iterTimeout = options.iterationTimeout || AGENT_ITERATION_TIMEOUT;
+  // Default = batas Cloudflare Worker; host Altare (tanpa batas platform) menaikkannya lewat env.
+  const maxTime = options.executionTimeout || envNumber(env, "EXECUTION_TIMEOUT_MS") || EXECUTION_TIMEOUT;
+  const iterTimeout = options.iterationTimeout || envNumber(env, "AGENT_ITERATION_TIMEOUT_MS") || AGENT_ITERATION_TIMEOUT;
+  const maxIterations = envNumber(env, "MAX_AGENT_ITERATIONS") || MAX_AGENT_ITERATIONS;
   const execTool = options.toolExecutor || executeTool;
   let iteration = 0;
   let finalText = null;
@@ -175,7 +182,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     return err;
   };
 
-  while (iteration < MAX_AGENT_ITERATIONS) {
+  while (iteration < maxIterations) {
     iteration++;
 
     if (Date.now() - startTime > maxTime) {
@@ -670,8 +677,8 @@ export async function processMessage(message, env, options = {}) {
   sendTyping();
 
   try {
-    const maxHistory = MAX_HISTORY;
-    let history = await getHistory(env, chatId, 15);
+    const maxHistory = envNumber(env, "MAX_HISTORY") || MAX_HISTORY;
+    let history = await getHistory(env, chatId, Math.max(15, maxHistory + 5));
 
     while (history.length > 0 && history[0].role !== "user") {
       history.shift();
@@ -899,7 +906,7 @@ export async function processMessage(message, env, options = {}) {
     let result;
     const tracer = createTracer();
     const saveTrace = (status) => saveTaskTrace(env, {
-      chatId, runtime: "worker", prompt: userPrompt, status,
+      chatId, runtime: env.IS_ALTARE ? "altare" : "worker", prompt: userPrompt, status,
       durationMs: Date.now() - startTime, events: tracer.events,
     });
     try {

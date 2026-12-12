@@ -22,7 +22,7 @@ git archive --format=tar HEAD | ssh "$SSH_HOST" "set -e
   R=/opt/kokoa-altare/releases/$SHA
   rm -rf \"\$R\" && mkdir -p \"\$R\" && tar -x -C \"\$R\"
   bash \"\$R/deploy/altare/setup.sh\"   # idempoten: Node, env, wrapper & conf supervisord
-  cd \"\$R\" && npm ci --omit=dev --no-audit --no-fund --silent
+  cd \"\$R\" && PATH=/opt/node/bin:\$PATH npm ci --omit=dev --no-audit --no-fund --silent
   ln -sfn \"\$R\" /opt/kokoa-altare/current.new && mv -T /opt/kokoa-altare/current.new /opt/kokoa-altare/current
   supervisorctl reread >/dev/null && supervisorctl update kokoa-altare >/dev/null
   supervisorctl restart kokoa-altare

@@ -1,7 +1,8 @@
 # Arsitektur Kokoa Agent
 
-> Bot ini (kokoa-altare) hanya memakai Worker + Altare + GitHub Actions. Baris Vercel & HF Spaces
-> di bawah adalah warisan `kokoa-agent`; kodenya masih ada tapi tidak aktif (URL-nya tidak diset).
+> **kokoa-altare: lihat `docs/ALTARE.md`.** Otak utamanya host Altare (kode Worker yang sama di
+> Node + SQLite); Worker Cloudflare hanya gateway & cadangan. Isi di bawah adalah warisan
+> `kokoa-agent` (Vercel/HF Spaces tidak aktif di bot ini).
 
 ## 1. Tiga runtime, satu pintu masuk
 

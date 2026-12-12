@@ -402,8 +402,9 @@ export async function consumeGHAContext(env, id) {
 const LOCK_TTL_SECONDS = { worker: 60 };
 
 export async function acquireChatLock(env, chatId) {
-  const ttlSeconds = (env.HF_SPACES_URL || env.VERCEL_AGENT_URL || env.ALTARE_AGENT_URL)
-    ? remoteLockTtlSeconds(env) : LOCK_TTL_SECONDS.worker;
+  const ttlSeconds = Number(env.LOCK_TTL_SECONDS) > 0 ? Number(env.LOCK_TTL_SECONDS)
+    : (env.HF_SPACES_URL || env.VERCEL_AGENT_URL || env.ALTARE_AGENT_URL)
+      ? remoteLockTtlSeconds(env) : LOCK_TTL_SECONDS.worker;
   const now = Math.floor(Date.now() / 1000);
   try {
     const existing = await env.DB.prepare(
