@@ -94,6 +94,63 @@ export function buildInitialRepoContext(rootDir) {
   return sections.join("\n\n");
 }
 
+/**
+ * Audit deterministik atas git diff saat ini (anti-slop & anti-secret):
+ * menolak conflict marker, secret/token mentah, stub TODO/placeholder, dan @ts-nocheck.
+ */
+export function auditDiffQuality(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  try {
+    try {
+      execFileSync("git", ["add", "-N", "."], { cwd: resolvedRoot, stdio: "pipe", timeout: 10000 });
+    } catch (_) {}
+    const diff = execFileSync("git", ["diff", "--unified=0"], {
+      cwd: resolvedRoot,
+      encoding: "utf8",
+      stdio: "pipe",
+      timeout: 15000,
+    });
+    const blocking = [];
+    const warnings = [];
+    let currentFile = "(unknown)";
+    const secretRe = /(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z_-]{35}|sk-or-v1-[a-f0-9]{20,}|nvapi-[A-Za-z0-9_-]{20,}|x-access-token:[^@\s"']+@)/;
+
+    for (const line of diff.split(/\r?\n/)) {
+      if (line.startsWith("+++ b/")) {
+        currentFile = line.slice(6);
+        continue;
+      }
+      if (line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("@@")) continue;
+      if (!line.startsWith("+")) continue;
+      const added = line.slice(1);
+      const isTestFile = /\btests?\b|\.test\.|\.spec\./i.test(currentFile);
+
+      if (/^(<{7}|={7}|>{7})(?:\s|$)/.test(added)) {
+        blocking.push(`${currentFile}: ditemukan merge conflict marker (${added.trim().slice(0, 30)})`);
+      }
+      if (secretRe.test(added)) {
+        blocking.push(`${currentFile}: terdeteksi potensi token/secret hardcoded`);
+      }
+      if (!isTestFile && (
+        /throw\s+new\s+Error\s*\(\s*['"](?:not implemented|todo|placeholder)['"]\s*\)/i.test(added)
+        || /\b(?:TODO|FIXME):\s*(?:implement|placeholder|fix later)\b/i.test(added)
+      )) {
+        blocking.push(`${currentFile}: ditemukan stub/placeholder belum selesai (${added.trim().slice(0, 60)})`);
+      }
+      if (!isTestFile && /@ts-nocheck\b/.test(added)) {
+        blocking.push(`${currentFile}: ditemukan @ts-nocheck (perbaiki tipe, jangan matikan pengecekan file)`);
+      }
+      if (!isTestFile && /@ts-ignore\b|eslint-disable\b/.test(added)) {
+        warnings.push(`${currentFile}: catatan suppress lint/type (${added.trim().slice(0, 60)})`);
+      }
+    }
+
+    return { ok: blocking.length === 0, blocking, warnings };
+  } catch (_) {
+    return { ok: true, blocking: [], warnings: [] };
+  }
+}
+
 export function createRunnerTools(rootDir, { webSearchFn, webFetchFn } = {}) {
   const resolvedRoot = path.resolve(rootDir);
 
@@ -300,6 +357,34 @@ export function createRunnerTools(rootDir, { webSearchFn, webFetchFn } = {}) {
     webFetch: async ({ url }) => {
       if (!webFetchFn) throw new Error("webFetch tidak tersedia.");
       return await webFetchFn(url);
+    },
+
+    gitStatus: async () => {
+      const out = execFileSync("git", ["status", "--short"], {
+        cwd: resolvedRoot,
+        encoding: "utf8",
+        stdio: "pipe",
+        timeout: 10000,
+      }).trim();
+      return out || "(bersih, belum ada perubahan)";
+    },
+
+    gitDiff: async ({ path: targetPath, statOnly } = {}) => {
+      const args = ["diff"];
+      if (statOnly) args.push("--stat");
+      if (targetPath) {
+        const abs = resolveSafePath(resolvedRoot, targetPath);
+        const rel = path.relative(resolvedRoot, abs) || ".";
+        args.push("--", rel);
+      }
+      const out = execFileSync("git", args, {
+        cwd: resolvedRoot,
+        encoding: "utf8",
+        stdio: "pipe",
+        timeout: 15000,
+      }).trim();
+      if (!out) return "(tidak ada perubahan di diff)";
+      return headTailTruncate(out, 16000, "Git Diff");
     },
 
     runCommand: async ({ command, timeout }) => {

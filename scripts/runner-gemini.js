@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { execSync } from "child_process";
 import { compactWithEvicted, buildEvictedNoteMessage } from "../src/agent/compaction.js";
-import { headTailTruncate } from "./runner-tools.js";
+import { headTailTruncate, auditDiffQuality } from "./runner-tools.js";
 
 const shuffle = (array) => {
   for (let i = array.length - 1; i > 0; i--) {
@@ -16,6 +16,8 @@ const READ_ONLY_RUNNER_TOOLS = new Set([
   "findFiles",
   "readFile",
   "searchInFiles",
+  "gitStatus",
+  "gitDiff",
   "webSearch",
   "webFetch",
 ]);
@@ -194,6 +196,25 @@ const toolsDefinition = [
           required: ["url"],
         },
       },
+      {
+        name: "gitStatus",
+        description: "Melihat daftar file yang berubah/baru di workspace saat ini (`git status --short`).",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+        },
+      },
+      {
+        name: "gitDiff",
+        description: "Melihat diff perubahan kode lokal sebelum finishTask untuk self-audit (opsional filter path atau statOnly).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            path: { type: "STRING", description: "Path file/folder opsional untuk memfilter diff." },
+            statOnly: { type: "BOOLEAN", description: "Set true untuk melihat ringkasan file berubah saja (--stat)." },
+          },
+        },
+      },
     ],
   },
 ];
@@ -208,17 +229,18 @@ Tools yang tersedia:
 - searchInFiles: mencari kode/simbol di seluruh file (bisa filter path & include).
 - patchFile: mengedit file yang sudah ada (harus unik; mendukung multi-edit lewat \`edits\`). Utamakan ini dibanding writeFile untuk file yang sudah ada!
 - writeFile: menulis file baru atau menimpa file.
-- deleteFile: menghapus file lokal.
+- deleteFile: untuk menghapus file lokal.
+- gitStatus / gitDiff: untuk meninjau ulang semua perubahan sebelum finishTask.
 - runCommand: menjalankan perintah shell/build/test (timeout default 120s, maks 300s).
 - finishTask: panggil setelah semua perubahan + verifikasi build/test selesai.
 
 ATURAN KERJA:
-1. EKSPLORASI PARALEL: Kamu BOLEH memanggil beberapa tool read-only (readFile, findFiles, searchInFiles, listDirectory) sekaligus dalam satu giliran agar hemat langkah.
+1. EKSPLORASI PARALEL: Kamu BOLEH memanggil beberapa tool read-only (readFile, findFiles, searchInFiles, listDirectory, gitDiff) sekaligus dalam satu giliran agar hemat langkah.
 2. SELALU baca file (readFile) sebelum mengeditnya agar nomor baris dan indentasi persis.
 3. Untuk edit file yang sudah ada, pakai \`patchFile\`. Jika \`patchFile\` menolak karena duplikat, tambahkan konteks baris di sekitarnya.
 4. KAMU SUDAH DI ROOT REPO. Jangan jalankan \`mkdir repo\` / \`git init\` / \`git add\` / \`git commit\` / \`git push\` — executor menangani git & PR secara otomatis.
 5. Jangan menulis file memakai shell redirection (\`>\`, \`>>\`, \`<<\`) di \`runCommand\`; pakai \`writeFile\` atau \`patchFile\`.
-6. VERIFIKASI WAJIB: Setelah perubahan selesai, jalankan build/test via \`runCommand\` (mis. \`npm test\`, \`npm run build\`, \`npx tsc --noEmit\`, \`go test ./...\`) sebelum memanggil \`finishTask\`. Di \`finishTask\`, test repo juga akan dijalankan ulang secara otomatis; jika gagal, perbaiki sebelum lanjut.
+6. VERIFIKASI WAJIB: Setelah perubahan selesai, jalankan build/test via \`runCommand\` dan tinjau \`gitDiff\` sebelum memanggil \`finishTask\`. Jangan tinggalkan conflict marker, placeholder/TODO kosong, \`@ts-nocheck\`, atau token rahasia. Di \`finishTask\`, audit diff + verifikasi repo (typecheck/lint/test/build) juga dijalankan otomatis; jika gagal, perbaiki sebelum lanjut.
 7. Saat memanggil \`finishTask\` di mode CODE, wajib isi \`commitMessage\`, \`prTitle\`, dan \`hasModifications=true\`.`;
 
 const analysisModeInstruction = `Kamu adalah Senior Code Analyst (Kokoa Analysis Agent) di GitHub Actions Ubuntu Runner.
@@ -370,6 +392,9 @@ export class AgentSession {
     this.cwd = options.cwd || process.cwd();
     this.initialRepoContext = options.initialRepoContext ?? context?.repoContext ?? "";
     this.runTests = typeof options.runTests === "function" ? options.runTests : null;
+    this.auditDiff = options.auditDiff === null
+      ? null
+      : (typeof options.auditDiff === "function" ? options.auditDiff : () => auditDiffQuality(this.cwd));
     this.maxLoops = Number(options.maxLoops) > 0 ? Number(options.maxLoops) : 100;
     this.retryDelayMs = options.retryDelayMs;
     this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 120000;
@@ -879,6 +904,7 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
 
     let loopCount = 0;
     let validationFailCount = 0;
+    let auditFailCount = 0;
     let testFailCount = 0;
     let lastTestResult = null;
     let lastNonFinishTool = null;
@@ -962,22 +988,20 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
                 },
               });
             } else {
-              let blockedByTest = false;
-              if (this.runTests && status) {
-                await this.onStatusUpdate("Menjalankan test repo sebelum finish...");
-                const tRes = await this.runTests();
-                lastTestResult = tRes;
-                if (tRes?.ran && !tRes.ok) {
-                  testFailCount++;
-                  console.log(`Test repo GAGAL pada finishTask (ke-${testFailCount}): ${tRes.cmd}`);
-                  if (testFailCount <= 2) {
-                    blockedByTest = true;
+              let blockedByAudit = false;
+              if (this.auditDiff && status) {
+                const audit = await this.auditDiff();
+                if (audit && !audit.ok) {
+                  auditFailCount++;
+                  console.log(`Audit diff GAGAL pada finishTask (ke-${auditFailCount}):`, audit.blocking);
+                  if (auditFailCount <= 2) {
+                    blockedByAudit = true;
                     toolResponses.push({
                       functionResponse: {
                         name,
                         response: {
                           success: false,
-                          error: `TEST REPO GAGAL (${tRes.cmd})! Perbaiki error berikut terlebih dahulu sebelum memanggil finishTask lagi (percobaan ${testFailCount}/2):\n${headTailTruncate(tRes.output || "", 6000, "Test Output")}`,
+                          error: `AUDIT DIFF GAGAL (perbaiki dulu sebelum finishTask, percobaan ${auditFailCount}/2):\n- ${audit.blocking.join("\n- ")}`,
                         },
                       },
                     });
@@ -985,7 +1009,34 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
                 }
               }
 
-              if (!blockedByTest) {
+              let blockedByTest = false;
+              if (!blockedByAudit && this.runTests && status) {
+                await this.onStatusUpdate("Menjalankan verifikasi repo sebelum finish...");
+                const tRes = await this.runTests();
+                lastTestResult = tRes;
+                if (tRes?.ran && !tRes.ok) {
+                  testFailCount++;
+                  console.log(`Verifikasi repo GAGAL pada finishTask (ke-${testFailCount}): ${tRes.cmd}`);
+                  if (testFailCount <= 2) {
+                    blockedByTest = true;
+                    const failedSteps = Array.isArray(tRes.steps)
+                      ? tRes.steps.filter((s) => !s.ok).map((s) => s.name).join(", ")
+                      : "";
+                    const stepInfo = failedSteps ? ` [step gagal: ${failedSteps}]` : "";
+                    toolResponses.push({
+                      functionResponse: {
+                        name,
+                        response: {
+                          success: false,
+                          error: `VERIFIKASI REPO GAGAL (${tRes.cmd})${stepInfo}! Perbaiki error berikut sebelum memanggil finishTask lagi (percobaan ${testFailCount}/2):\n${headTailTruncate(tRes.output || "", 6000, "Verification Output")}`,
+                        },
+                      },
+                    });
+                  }
+                }
+              }
+
+              if (!blockedByAudit && !blockedByTest) {
                 const validation = await this.validateTaskCompletion();
                 if (!validation.isComplete) {
                   validationFailCount++;

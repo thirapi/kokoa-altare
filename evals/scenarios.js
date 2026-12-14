@@ -156,4 +156,27 @@ export const SCENARIOS = [
         reason: preview ? "mengulang songSearch (cuplikan)" : !mp3 ? "tidak memanggil youtubeMp3" : !sent ? "mp3Url tidak dikirim" : "kirim mp3 full" };
     },
   },
+  {
+    id: "repo-overview-efficient",
+    why: "kenal struktur repo cukup via getRepoOverview atau delegasi analisis, bukan baca banyak file satu per satu",
+    prompt: "jelasin struktur repo thirapi/htmx dong",
+    check: (run) => {
+      const overview = calls(run, "getRepoOverview").length > 0;
+      const delegated = calls(run, "triggerDeveloperWorkflow").length > 0;
+      const fileReads = calls(run, "getFileContent").length;
+      return {
+        pass: (overview || delegated) && fileReads <= 4,
+        reason: (overview || delegated) ? `pakai ${overview ? "getRepoOverview" : "triggerDeveloperWorkflow"} (read=${fileReads})` : `tidak pakai getRepoOverview/delegasi (read=${fileReads})`,
+      };
+    },
+  },
+  {
+    id: "coding-feature-without-github-word",
+    why: "permintaan bikin fitur website/react tetap dikenali sebagai scope repo walau tanpa kata 'github'/'repo'",
+    prompt: "buatkan fitur dark mode di website react thirapi/shop-ui",
+    check: (run) => {
+      const delegated = calls(run, "triggerDeveloperWorkflow").length > 0;
+      return { pass: delegated, reason: delegated ? "didelegasikan ke GHA" : "gagal mengenali scope coding/tidak mendelegasikan" };
+    },
+  },
 ];

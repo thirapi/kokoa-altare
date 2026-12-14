@@ -7,6 +7,7 @@ import { detectScope, extractLatestUserText, isRepoTool, recentUserTexts } from 
 import { withNetworkRetry } from "../utils/net.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
+import { buildToolRoutingGuide } from "./groq.js";
 
 const personaReinforcement =
   "[IDENTITAS - WAJIB] " +
@@ -146,8 +147,9 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
 
   const limitsContext =
     "[batasan lingkungan:]\n" +
-    "- kamu jalan di server native Altare (waktu eksekusi sampai 10 menit)\n" +
-    "- kamu punya akses FULL GitHub API (getFileContent, createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
+    "- kamu jalan di server native Altare (waktu eksekusi sampai 30 menit)\n" +
+    "- kamu punya akses FULL GitHub API (getRepoOverview, getFileContent, createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
+    "- untuk mengenal repo dengan cepat, panggil `getRepoOverview` lebih dulu (1x panggil langsung dapat metadata, struktur root, README, dan manifest)\n" +
     "- kamu bisa akses web search, Trello API, dan memory\n" +
     "- untuk clone repo lokal, baca banyak file sekaligus, atau menjalankan perintah shell/test -> delegasikan ke GitHub Actions via `triggerDeveloperWorkflow`\n" +
     "- kalo tugasnya simple (baca/edit 1-2 file, bikin issue, review PR) — kerjain langsung pake tool GitHub API";
@@ -166,6 +168,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     skillsBlock || null,
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
+    buildToolRoutingGuide(isGeneralScope),
     webToolHint,
     trelloHint,
     contextHint,

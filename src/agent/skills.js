@@ -61,6 +61,35 @@ export const SKILLS = [
       "3. jelaskan akar masalah secara konkret (file + bagian kode + penyebab), buat perbaikan minimal yang terarah, lalu verifikasi.\n" +
       "jangan menebak tanpa membaca file terkait. tetap lowercase & jelas.",
   },
+  {
+    name: "build-feature",
+    description: "rencanakan dan kerjakan fitur/aplikasi end-to-end dengan tool yang tepat",
+    triggers: [
+      "buat fitur", "bikin fitur", "implementasi", "bangun aplikasi",
+      "buatkan web", "buatkan api", "init project", "refactor", "migrasi",
+    ],
+    instructions:
+      "skill build-feature aktif. langkah:\n" +
+      "1. kalo nama repo target belum disebut, cek `recallAll` dulu; kalo tetap belum ada, tanya singkat 1x.\n" +
+      "2. buat rencana ringkas pakai `createTaskPlan` jika tugas multi-langkah, lalu kenali struktur repo via `getRepoOverview` bila perlu.\n" +
+      "3. untuk perubahan 1-2 file ringan, pakai `createBranch` -> `createOrUpdateFile` -> `createPullRequest`.\n" +
+      "4. untuk fitur multi-file, UI/API lengkap, atau yang butuh install/test/lint, langsung delegasikan via `triggerDeveloperWorkflow` mode `code`.\n" +
+      "tetap lowercase, langsung eksekusi.",
+  },
+  {
+    name: "deep-research",
+    description: "riset web multi-sumber & perbandingan teknis yang konkret",
+    triggers: [
+      "riset", "bandingkan", "compare", "analisis mendalam",
+      "rekomendasi teknologi", "best practice", "cari tau mendalam",
+    ],
+    instructions:
+      "skill deep-research aktif. langkah:\n" +
+      "1. pecah topik jadi 2-3 query `webSearch` yang spesifik.\n" +
+      "2. baca sumber paling relevan dengan `webFetch` agar tidak mengandalkan snippet pendek.\n" +
+      "3. rangkum perbandingan konkret (kelebihan, kekurangan, trade-off, rekomendasi akhir) + tautan sumber.\n" +
+      "tetap santai, jelas, tanpa basa-basi formal.",
+  },
 ];
 
 export function getSkill(name) {

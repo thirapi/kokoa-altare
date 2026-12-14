@@ -3,11 +3,11 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { AgentSession } from "./runner-gemini.js";
-import { createRunnerTools, buildInitialRepoContext } from "./runner-tools.js";
+import { createRunnerTools, buildInitialRepoContext, auditDiffQuality } from "./runner-tools.js";
 import { webSearch, webFetch } from "../src/services/search.js";
 import { sanitizedChildEnv } from "../src/utils/sanitized-env.js";
 import { ownerIdentity, withCoAuthor, withPrFooter } from "../src/utils/attribution.js";
-import { runProjectTests, testReportMarkdown } from "../src/utils/project-tests.js";
+import { runProjectVerification, testReportMarkdown } from "../src/utils/project-tests.js";
 import { splitIntoChunks } from "../src/utils/formatter.js";
 
 // Atribusi ala Claude Code: commit atas nama pemilik, Cocoa sebagai co-author.
@@ -323,7 +323,8 @@ async function main() {
       {
         cwd: process.cwd(),
         initialRepoContext,
-        runTests: () => runProjectTests({ env: sanitizedChildEnv() }),
+        auditDiff: () => auditDiffQuality(process.cwd()),
+        runTests: () => runProjectVerification({ env: sanitizedChildEnv() }),
       }
     );
 
@@ -345,13 +346,16 @@ async function main() {
       return;
     }
 
-    console.log("Agent selesai. Mengecek hasil test repo...");
-    const testResult = result._testResult || runProjectTests({ env: sanitizedChildEnv() });
+    console.log("Agent selesai. Mengecek hasil verifikasi repo...");
+    const testResult = result._testResult || runProjectVerification({ env: sanitizedChildEnv() });
     if (testResult.ran) {
+      const stepSummary = Array.isArray(testResult.steps) && testResult.steps.length > 0
+        ? testResult.steps.map((s) => `${s.name} ${s.ok ? "✅" : "❌"}`).join(", ")
+        : `\`${testResult.cmd}\``;
       await sendTelegramUpdate(
         testResult.ok
-          ? `test repo lulus ✅ (\`${testResult.cmd}\`)`
-          : `test repo GAGAL ❌ — PR aku buka sebagai draft biar kamu cek dulu`
+          ? `verifikasi repo lulus (${stepSummary})`
+          : `verifikasi repo GAGAL (${stepSummary}) — PR aku buka sebagai draft biar kamu cek dulu`
       );
     }
 

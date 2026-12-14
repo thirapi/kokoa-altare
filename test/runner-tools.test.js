@@ -8,6 +8,7 @@ import {
   headTailTruncate,
   resolveSafePath,
   buildInitialRepoContext,
+  auditDiffQuality,
 } from "../scripts/runner-tools.js";
 import { AgentSession } from "../scripts/runner-gemini.js";
 
@@ -122,6 +123,37 @@ describe("runner-tools", () => {
     expect(ctx).toContain("AGENTS.md");
     expect(ctx).toContain("Selalu jalankan npm test.");
     expect(ctx).toContain("chore: init");
+  });
+
+  it("gitStatus, gitDiff, dan auditDiffQuality mendeteksi slop (conflict, token, TODO stub, @ts-nocheck)", async () => {
+    const dir = makeTmpWorkspace();
+    writeFileSync(join(dir, "app.ts"), "export const ok = 1;\n");
+    execFileSync("git", ["init"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "t@e.st"], { cwd: dir });
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+
+    const tools = createRunnerTools(dir);
+    expect(await tools.gitStatus()).toContain("bersih");
+
+    const fakeTok = "ghp_" + "a".repeat(28);
+    writeFileSync(
+      join(dir, "app.ts"),
+      `// @ts-nocheck\nexport const tok = "${fakeTok}";\n<<<<<<< HEAD\nexport function broken() { throw new Error("not implemented"); }\n`
+    );
+    expect(await tools.gitStatus()).toContain("app.ts");
+    expect(await tools.gitDiff({ path: "app.ts" })).toContain("@ts-nocheck");
+
+    const badAudit = auditDiffQuality(dir);
+    expect(badAudit.ok).toBe(false);
+    expect(badAudit.blocking.some((b) => /conflict marker/i.test(b))).toBe(true);
+    expect(badAudit.blocking.some((b) => /token\/secret/i.test(b))).toBe(true);
+    expect(badAudit.blocking.some((b) => /stub\/placeholder/i.test(b))).toBe(true);
+    expect(badAudit.blocking.some((b) => /@ts-nocheck/i.test(b))).toBe(true);
+
+    writeFileSync(join(dir, "app.ts"), "export const ok = 2;\n");
+    expect(auditDiffQuality(dir).ok).toBe(true);
   });
 });
 
@@ -263,5 +295,57 @@ describe("AgentSession (GHA runner)", () => {
     expect(res.commitMessage).toBe("fix: x");
     expect(res._testResult.ok).toBe(true);
     expect(session.history[0].parts[0].text).toContain("STRUKTUR ROOT:");
+  });
+
+  it("auditDiff gate memblokir finishTask bila ada @ts-nocheck/stub lalu lolos setelah dibersihkan", async () => {
+    const dir = initGitWorkspace();
+    const tools = createRunnerTools(dir);
+    let step = 0;
+    const fetchMock = vi.fn(async (_url, init) => {
+      step++;
+      const body = JSON.parse(init.body);
+      if (typeof body.messages?.[0]?.content === "string" && body.messages[0].content.includes("sistem validator independen")) {
+        return new Response(JSON.stringify({
+          choices: [{ message: { role: "assistant", content: JSON.stringify({ isComplete: true, reason: "ok" }) } }],
+        }), { status: 200 });
+      }
+      if (step === 1) {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              tool_calls: [
+                { id: "w1", type: "function", function: { name: "writeFile", arguments: '{"path":"index.js","content":"// @ts-nocheck\\n// TODO: implement\\nexport const x = 2;\\n"}' } },
+                { id: "f1", type: "function", function: { name: "finishTask", arguments: '{"hasModifications":true,"commitMessage":"fix: x","prTitle":"Fix x"}' } },
+              ],
+            },
+          }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        choices: [{
+          message: {
+            role: "assistant",
+            tool_calls: [
+              { id: "w2", type: "function", function: { name: "writeFile", arguments: '{"path":"index.js","content":"export const x = 2;\\n"}' } },
+              { id: "f2", type: "function", function: { name: "finishTask", arguments: '{"hasModifications":true,"commitMessage":"fix: x","prTitle":"Fix x"}' } },
+            ],
+          },
+        }],
+      }), { status: 200 });
+    });
+
+    const session = new AgentSession("bersihkan", tools, async () => {}, false, null, {
+      cwd: dir,
+      retryDelayMs: 0,
+      fetchImpl: fetchMock,
+      env: { AI_PROVIDERS: "nvidia", NVIDIA_API_KEY: "nv1", NVIDIA_MODELS: "m1" },
+    });
+    const res = await session.start();
+    expect(res.commitMessage).toBe("fix: x");
+    const sawAuditReject = session.history.some((h) =>
+      JSON.stringify(h).includes("AUDIT DIFF GAGAL")
+    );
+    expect(sawAuditReject).toBe(true);
   });
 });

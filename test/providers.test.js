@@ -104,6 +104,7 @@ describe("fetchNvidiaGenerate", () => {
     expect(toolNames).toContain("mergePullRequest");
     expect(toolNames).toContain("deleteFile");
     expect(toolNames).toContain("getRepoOverview");
+    expect(toolNames).toContain("createBranch");
     expect(body.temperature).toBe(0.5);
     expect(body.messages.some((m) => typeof m.content === "string" && m.content.includes("AAAA"))).toBe(true);
 

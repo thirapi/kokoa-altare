@@ -13,9 +13,12 @@ describe("scope helpers", () => {
 
   it("detectScope tetap konsisten", () => {
     expect(detectScope("buat issue baru di github")).toBe("repo");
+    expect(detectScope("buatkan fitur dark mode di website react")).toBe("repo");
+    expect(detectScope("refactor middleware api backend")).toBe("repo");
     expect(detectScope("oke")).toBe("continue");
     expect(detectScope("kok masih gak bisa sih", ["fix bug repo"])).toBe("continue");
     expect(detectScope("ceritain sejarah kota hiroshima dong")).toBe("general");
+    expect(detectScope("tolong rangkum halaman https://example.com/release-notes")).toBe("general");
   });
 });
 

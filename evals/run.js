@@ -9,6 +9,7 @@ import { SCENARIOS } from "./scenarios.js";
 
 const DEFAULT_FIXTURES = {
   getPRDiff: "diff --git a/x b/x\n+ok",
+  getRepoOverview: { full_name: "thirapi/htmx", default_branch: "main", language: "Go", root_entries: [{ name: "main.go", type: "file" }, { name: "go.mod", type: "file" }], manifest: { name: "go.mod", content: "module htmx" }, readme: "# htmx" },
   listDirectoryContents: [{ name: "main.go", type: "file" }, { name: "go.mod", type: "file" }],
   getFileContent: { content: "package main" },
   triggerDeveloperWorkflow: { message: "Workflow dipicu di GitHub Actions." },

@@ -69,14 +69,40 @@ async function callOpenAICompat(url, key, model, label, prompt) {
 export async function independentReview(env, { diff, title = "" }) {
   const body = String(diff || "");
   const prompt = `PR: ${title}\n\n${body.length > MAX_DIFF_CHARS ? body.slice(0, MAX_DIFF_CHARS) + "\n[diff dipotong]" : body}`;
-  const order = [
-    () => callGemini(env, prompt),
-    () => env.CEREBRAS_API_KEY && callOpenAICompat("https://api.cerebras.ai/v1/chat/completions",
-      env.CEREBRAS_API_KEY.split(",")[0].trim(), "gpt-oss-120b", "cerebras", prompt),
-    () => env.OPENROUTER_API_KEY && callOpenAICompat("https://openrouter.ai/api/v1/chat/completions",
-      env.OPENROUTER_API_KEY.split(",")[0].trim(), "openrouter/free", "openrouter", prompt),
-  ];
-  for (const attempt of order) {
+  const isCooledDown = async (provider) => {
+    if (!env?.CHAT_HISTORY?.get) return false;
+    return !!(await env.CHAT_HISTORY.get(`cooldown_provider:${provider}`).catch(() => null));
+  };
+
+  const candidates = {
+    nvidia: () => {
+      const key = (env.NVIDIA_API_KEY || "").split(",")[0].trim();
+      if (!key) return null;
+      const model = (env.NVIDIA_MODELS || "").split(",").map((m) => m.trim()).find(Boolean)
+        || "nvidia/nemotron-3.5-super-vl-120b-a12b";
+      return callOpenAICompat("https://integrate.api.nvidia.com/v1/chat/completions", key, model, "nvidia", prompt);
+    },
+    gemini: () => callGemini(env, prompt),
+    cerebras: () => {
+      const key = (env.CEREBRAS_API_KEY || "").split(",")[0].trim();
+      return key ? callOpenAICompat("https://api.cerebras.ai/v1/chat/completions", key, "gpt-oss-120b", "cerebras", prompt) : null;
+    },
+    openrouter: () => {
+      const key = (env.OPENROUTER_API_KEY || "").split(",")[0].trim();
+      return key ? callOpenAICompat("https://openrouter.ai/api/v1/chat/completions", key, "openrouter/free", "openrouter", prompt) : null;
+    },
+  };
+
+  const defaultOrder = ["nvidia", "gemini", "openrouter", "cerebras"];
+  const configured = (env.AI_PROVIDERS || "").split(",").map((s) => s.trim()).filter((p) => p in candidates);
+  const order = configured.length > 0
+    ? [...configured, ...defaultOrder.filter((p) => !configured.includes(p))]
+    : defaultOrder;
+
+  for (const name of order) {
+    if (await isCooledDown(name)) continue;
+    const attempt = candidates[name];
+    if (!attempt) continue;
     const v = await attempt();
     if (v) return v;
   }

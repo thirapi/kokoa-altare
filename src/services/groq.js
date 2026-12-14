@@ -68,12 +68,12 @@ const TRELLO_TOOLS = [
   'addTrelloChecklist', 'addTrelloAttachment', 'moveTrelloCard', 'updateTrelloCard', 'createTrelloBoard',
 ];
 
-const TRELLO_KEYWORDS = ['trello', 'kanban'];
+const TRELLO_KEYWORDS = ['trello', 'kanban', 'backlog', 'sprint', 'board tugas', 'kartu trello', 'tiket'];
 
 const GITHUB_TOOLS = [
   'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent',
   'getRepoOverview',
-  'createOrUpdateFile', 'createPullRequest', 'mergePullRequest', 'addLabels',
+  'createOrUpdateFile', 'createBranch', 'createPullRequest', 'mergePullRequest', 'addLabels',
   'assignUser', 'createIssueComment', 'updateIssueState', 'updatePRState',
   'listDirectoryContents', 'deleteFile', 'searchInFiles',
   'triggerDeveloperWorkflow', 'checkWorkflowStatus',
@@ -140,6 +140,25 @@ export function fitMessagesForBudget(systemMessage, messages, tools, totalBudget
   const toolsTokens = estimateTokens(JSON.stringify(tools || []));
   const msgBudget = Math.max(1500, totalBudget - toolsTokens - 200);
   return { ...compactWithEvicted([systemMessage, ...messages], msgBudget), msgBudget, toolsTokens };
+}
+
+export function buildToolRoutingGuide(isGeneralScope = false) {
+  const common = [
+    "[MATRIKS PEMILIHAN TOOL - RINGKAS]",
+    "- Obrolan santai / penjelasan konsep / terjemahan / matematika -> jawab langsung TANPA tool.",
+    "- Info terkini / dokumentasi / isi URL -> `webSearch` atau `webFetch`.",
+    "- Media & profil Telegram -> `imageSearch` + `sendPhoto`, `youtubeMp3` + `sendAudio`, `inspectTelegramUser`.",
+    "- Info pribadi / preferensi / jadwal pengingat -> `remember`, `recall`, `recallAll`, `setReminder`.",
+    "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
+  ];
+  if (isGeneralScope) return common.join("\n");
+  return [
+    ...common,
+    "- Tugas multi-langkah kompleks -> buat daftar langkah dengan `createTaskPlan` & perbarui dengan `updateTaskStatus`.",
+    "- Repo ringan (kenal repo, baca 1-3 file, review PR, buat issue, edit 1-2 file kecil) -> mulai dari `getRepoOverview`, lalu `getFileContent` / `getPRDiff` / `createBranch` / `createOrUpdateFile` / `createPullRequest`.",
+    "- Repo kompleks (fitur baru, refactor multi-file, pasang deps, jalankan lint/typecheck/test, atau analisis menyeluruh) -> langsung delegasikan via `triggerDeveloperWorkflow` (mode `code` / `analysis`).",
+    "- Kalau nama repo atau preferensi penting belum disebut, cek `recallAll` dulu sebelum bertanya 1x secara singkat.",
+  ].join("\n");
 }
 
 export async function buildSystemMessage(env, chatId, scope = 'continue', skillsBlock = '') {
@@ -283,6 +302,7 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     skillsBlock || null,
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
+    buildToolRoutingGuide(isGeneralScope),
     webToolHint,
     trelloHint,
     contextHint,

@@ -2,7 +2,13 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { detectTestCommand, runProjectTests, testReportMarkdown } from "../src/utils/project-tests.js";
+import {
+  detectTestCommand,
+  detectVerificationPlan,
+  runProjectTests,
+  runProjectVerification,
+  testReportMarkdown,
+} from "../src/utils/project-tests.js";
 
 const repo = (files) => {
   const d = mkdtempSync(join(tmpdir(), "kokoa-proj-"));
@@ -21,6 +27,24 @@ describe("deteksi test repo", () => {
     expect(detectTestCommand(repo({ "requirements.txt": "", "tests/": "" })).lang).toBe("python");
     expect(detectTestCommand(repo({ "README.md": "x" }))).toBeNull();
   });
+
+  it("detectVerificationPlan menyusun typecheck + lint + test (atau build fallback)", () => {
+    const full = detectVerificationPlan(repo({
+      "package.json": JSON.stringify({
+        scripts: { typecheck: "tsc --noEmit", lint: "eslint .", test: "vitest run", build: "vite build" },
+      }),
+    }));
+    expect(full.steps.map((s) => s.name)).toEqual(["typecheck", "lint", "test"]);
+
+    const buildOnly = detectVerificationPlan(repo({
+      "tsconfig.json": "{}",
+      "package.json": JSON.stringify({
+        devDependencies: { typescript: "^5.0.0" },
+        scripts: { build: "vite build" },
+      }),
+    }));
+    expect(buildOnly.steps.map((s) => s.name)).toEqual(["typecheck", "build"]);
+  });
 });
 
 describe("menjalankan test", () => {
@@ -33,5 +57,24 @@ describe("menjalankan test", () => {
     expect(fail.output).toContain("boom-gagal");
     expect(testReportMarkdown(fail)).toMatch(/❌ GAGAL/);
     expect(testReportMarkdown({ ran: false })).toMatch(/Tidak ada test/);
+  }, 60000);
+
+  it("runProjectVerification menjalankan lint + test berurutan dan melaporkan step gagal", () => {
+    const dir = repo({
+      "package.json": JSON.stringify({
+        scripts: {
+          lint: "echo lint-ok",
+          test: "echo test-boom && exit 2",
+        },
+      }),
+    });
+    const res = runProjectVerification({ dir, env: { ...process.env, npm_config_offline: "true" } });
+    expect(res.ran).toBe(true);
+    expect(res.ok).toBe(false);
+    expect(res.steps.map((s) => [s.name, s.ok])).toEqual([["lint", true], ["test", false]]);
+    const md = testReportMarkdown(res);
+    expect(md).toContain("Verifikasi otomatis");
+    expect(md).toContain("**lint** ✅");
+    expect(md).toContain("**test** ❌");
   }, 60000);
 });

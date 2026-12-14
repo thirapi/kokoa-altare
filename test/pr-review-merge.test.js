@@ -180,6 +180,24 @@ describe("reviewer independen", () => {
     expect(body.contents[0].parts[0].text).toContain("+x");
   });
 
+  it("independentReview mendukung NVIDIA NIM sesuai AI_PROVIDERS dan melewati provider yang cooldown", async () => {
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ verdict: "approve", reasons: [] }) } }],
+    }), { status: 200 }));
+    const kv = fakeKV();
+    await kv.put("cooldown_provider:gemini", "1");
+    const res = await independentReview({
+      CHAT_HISTORY: kv,
+      AI_PROVIDERS: "gemini,nvidia",
+      GEMINI_API_KEYS: "gk",
+      GEMINI_MODELS: "gm",
+      NVIDIA_API_KEY: "nv1",
+      NVIDIA_MODELS: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    }, { diff: "+const a = 1;", title: "o/r#2" });
+    expect(res).toEqual({ verdict: "approve", reasons: [], model: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" });
+    expect(fetch.mock.calls[0][0]).toContain("integrate.api.nvidia.com");
+  });
+
   it("parseVerdict & findPRDiff", () => {
     expect(parseVerdict('ok ```json\n{"verdict":"approve","reasons":[]}\n```')).toEqual({ verdict: "approve", reasons: [] });
     expect(parseVerdict("bukan json")).toBeNull();
