@@ -26,6 +26,8 @@ const {
   WORKER_URL,
   CONTEXT_ID,
   MODE,
+  TARGET_BRANCH,
+  PR_NUMBER,
   RUNNER_SECRET,
 } = process.env;
 
@@ -305,11 +307,51 @@ async function main() {
 
     ensureDefaultGitignore();
 
+    let continuingBranch = null;
+    let prReviewContext = "";
+    if (!isAnalysisMode) {
+      let desiredBranch = String(TARGET_BRANCH || "").trim();
+      if (PR_NUMBER) {
+        try {
+          const prRaw = execFileSync(
+            "gh",
+            ["pr", "view", String(PR_NUMBER), "--json", "headRefName,title,comments,reviews"],
+            { encoding: "utf8", stdio: "pipe", timeout: 15000 }
+          );
+          const prInfo = JSON.parse(prRaw || "{}");
+          if (!desiredBranch && prInfo.headRefName) desiredBranch = prInfo.headRefName;
+          const commentLines = [];
+          for (const r of (prInfo.reviews || []).slice(-10)) {
+            if (r.body || r.state) commentLines.push(`- [Review ${r.state || ""}] ${r.author?.login || "reviewer"}: ${String(r.body || "").slice(0, 500)}`);
+          }
+          for (const c of (prInfo.comments || []).slice(-15)) {
+            if (c.body) commentLines.push(`- ${c.author?.login || "commenter"}: ${String(c.body).slice(0, 500)}`);
+          }
+          if (commentLines.length > 0 || prInfo.title) {
+            prReviewContext = `KONTEKS PR #${PR_NUMBER} (${prInfo.title || ""}):\n${commentLines.join("\n") || "(tidak ada komentar)"}`;
+          }
+        } catch (e) {
+          console.warn(`Gagal baca info PR #${PR_NUMBER}:`, e.message);
+        }
+      }
+      if (desiredBranch) {
+        const originCheck = execSync("git config --get remote.origin.url", { encoding: "utf8" }).trim();
+        const checkAuthUrl = buildAuthUrl(originCheck, GLOBAL_WORKER_PAT);
+        if (remoteBranchExists(checkAuthUrl, desiredBranch)) {
+          execFileSync("git", ["fetch", checkAuthUrl, desiredBranch], { stdio: "pipe" });
+          execFileSync("git", ["checkout", "-B", desiredBranch, "FETCH_HEAD"], { stdio: "pipe" });
+          continuingBranch = desiredBranch;
+          console.log(`Melanjutkan pekerjaan pada branch yang sudah ada: ${continuingBranch}`);
+        }
+      }
+    }
+
     const toolHandlers = createRunnerTools(process.cwd(), {
       webSearchFn: webSearch,
       webFetchFn: webFetch,
     });
-    const initialRepoContext = buildInitialRepoContext(process.cwd());
+    const baseRepoCtx = buildInitialRepoContext(process.cwd());
+    const initialRepoContext = [baseRepoCtx, prReviewContext].filter(Boolean).join("\n\n");
 
     const agent = new AgentSession(
       safeInstruction,
@@ -369,20 +411,15 @@ async function main() {
 
       const originUrl = execSync("git config --get remote.origin.url", { encoding: "utf8" }).trim();
       const authUrl = buildAuthUrl(originUrl, GLOBAL_WORKER_PAT);
-      const branchName = stubBranchName(safeInstruction);
+      const branchName = continuingBranch || stubBranchName(safeInstruction);
 
       await workerCallback("memory", { key: "last_workflow_repo", value: TARGET_REPO });
       await workerCallback("memory", { key: "last_workflow_instruction", value: safeInstruction });
 
-      const alreadyExists = remoteBranchExists(authUrl, branchName);
-
-      if (alreadyExists) {
-        execSync(`git fetch origin ${branchName}`, { stdio: "pipe" });
-        execSync(`git checkout ${branchName}`, { stdio: "pipe" });
-        execSync(`git rebase main`, { stdio: "pipe" });
-        execFileSync("git", ["commit", "--allow-empty", "-m", commitMsg]);
-        execSync(`git push ${authUrl} ${branchName} --force-with-lease`, { stdio: "pipe" });
-        await sendTelegramUpdate(`branch \`${branchName}\` udah aku update! PR yang ada bakal ke-update otomatis.`);
+      if (continuingBranch) {
+        execFileSync("git", ["commit", "-m", commitMsg]);
+        execSync(`git push ${authUrl} ${branchName}`, { stdio: "pipe" });
+        await sendTelegramUpdate(`revisi sudah aku push ke branch \`${branchName}\`${PR_NUMBER ? ` (PR #${PR_NUMBER})` : ""} — PR yang ada otomatis ter-update!`);
         await workerCallback("workflow_result", {
           status: "success",
           repo: TARGET_REPO,
@@ -390,30 +427,46 @@ async function main() {
           instruction: safeInstruction,
         });
       } else {
-        execSync(`git checkout -b ${branchName}`);
-        execFileSync("git", ["commit", "-m", commitMsg]);
-        execSync(`git push ${authUrl} ${branchName}`, { stdio: "pipe" });
+        const alreadyExists = remoteBranchExists(authUrl, branchName);
+        if (alreadyExists) {
+          execSync(`git fetch origin ${branchName}`, { stdio: "pipe" });
+          execSync(`git checkout ${branchName}`, { stdio: "pipe" });
+          execSync(`git rebase main`, { stdio: "pipe" });
+          execFileSync("git", ["commit", "--allow-empty", "-m", commitMsg]);
+          execSync(`git push ${authUrl} ${branchName} --force-with-lease`, { stdio: "pipe" });
+          await sendTelegramUpdate(`branch \`${branchName}\` udah aku update! PR yang ada bakal ke-update otomatis.`);
+          await workerCallback("workflow_result", {
+            status: "success",
+            repo: TARGET_REPO,
+            branch: branchName,
+            instruction: safeInstruction,
+          });
+        } else {
+          execSync(`git checkout -b ${branchName}`);
+          execFileSync("git", ["commit", "-m", commitMsg]);
+          execSync(`git push ${authUrl} ${branchName}`, { stdio: "pipe" });
 
-        const baseBody = prBody || `**Kokoa Dev Agent Report**\n\n**Original Instruction:**\n${safeInstruction}`;
-        const finalPrBody = withPrFooter(`${baseBody}\n\n${testReportMarkdown(testResult)}`);
-        const prArgs = [
-          "pr", "create",
-          "--title", prTitle || branchName.replace(/^kokoa\//, ""),
-          "--body", finalPrBody,
-          "--head", branchName,
-          "--base", "main",
-        ];
-        if (testResult.ran && !testResult.ok) prArgs.push("--draft");
-        const prUrl = execFileSync("gh", prArgs, { encoding: "utf8" }).trim();
+          const baseBody = prBody || `**Kokoa Dev Agent Report**\n\n**Original Instruction:**\n${safeInstruction}`;
+          const finalPrBody = withPrFooter(`${baseBody}\n\n${testReportMarkdown(testResult)}`);
+          const prArgs = [
+            "pr", "create",
+            "--title", prTitle || branchName.replace(/^kokoa\//, ""),
+            "--body", finalPrBody,
+            "--head", branchName,
+            "--base", "main",
+          ];
+          if (testResult.ran && !testResult.ok) prArgs.push("--draft");
+          const prUrl = execFileSync("gh", prArgs, { encoding: "utf8" }).trim();
 
-        await sendTelegramUpdate(`branch \`${branchName}\` + PR baru udah dibuat!\n${prUrl}`);
-        await workerCallback("workflow_result", {
-          status: "success",
-          repo: TARGET_REPO,
-          pr_url: prUrl,
-          branch: branchName,
-          instruction: safeInstruction,
-        });
+          await sendTelegramUpdate(`branch \`${branchName}\` + PR baru udah dibuat!\n${prUrl}`);
+          await workerCallback("workflow_result", {
+            status: "success",
+            repo: TARGET_REPO,
+            pr_url: prUrl,
+            branch: branchName,
+            instruction: safeInstruction,
+          });
+        }
       }
     } else {
       await sendTelegramUpdate("selesai! kayaknya ga ada kode yang perlu diubah deh.");

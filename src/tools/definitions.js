@@ -39,6 +39,23 @@ export const githubTools = [
         },
       },
       {
+        name: "getPRComments",
+        description:
+          "Mengambil daftar komentar diskusi, review verdict, dan komentar inline per baris pada Pull Request GitHub.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            owner: {
+              type: "STRING",
+              description: "Username atau organisasi pemilik repo.",
+            },
+            repo: { type: "STRING", description: "Nama repositori." },
+            pull_number: { type: "NUMBER", description: "Nomor Pull Request." },
+          },
+          required: ["owner", "repo", "pull_number"],
+        },
+      },
+      {
         name: "createGitHubIssue",
         description: "Membuat issue baru di repositori GitHub tertentu.",
         parameters: {
@@ -415,8 +432,16 @@ export const githubTools = [
             },
             mode: {
               type: "STRING",
-              description: "'code' (default): clone, nulis/ubah kode, commit, buat PR.",
+              description: "'code' (default): clone, nulis/ubah kode, commit, buat/update PR; 'analysis': baca & analisis repo mendalam.",
               enum: ["code", "analysis"],
+            },
+            branch: {
+              type: "STRING",
+              description: "Opsional: nama branch yang sudah ada untuk melanjutkan revisi pada branch yang sama (tanpa bikin PR baru).",
+            },
+            pr_number: {
+              type: "NUMBER",
+              description: "Opsional: nomor PR yang sudah ada — runner akan checkout branch PR tersebut, membaca komentar review-nya, dan push update ke PR yang sama.",
             },
           },
           required: ["target_repo", "instruction"],

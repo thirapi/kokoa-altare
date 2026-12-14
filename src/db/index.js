@@ -50,6 +50,13 @@ export async function clearHistory(env, chatId) {
   }
 }
 
+export async function replaceHistory(env, chatId, messages) {
+  await clearHistory(env, chatId);
+  if (messages && messages.length > 0) {
+    await addHistory(env, chatId, messages);
+  }
+}
+
 export async function trimHistory(env, chatId, maxPairs) {
   try {
     const maxRows = Math.min(Math.max(1, maxPairs) * 6, MAX_ROWS_PER_CHAT);

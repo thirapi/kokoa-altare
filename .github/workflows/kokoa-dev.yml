@@ -54,6 +54,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CONTEXT_ID: ${{ github.event.client_payload.context_id }}
           MODE: ${{ github.event.client_payload.mode }}
+          TARGET_BRANCH: ${{ github.event.client_payload.branch }}
+          PR_NUMBER: ${{ github.event.client_payload.pr_number }}
         run: node scripts/runner-executor.js
 
       # Script di atas melapor sendiri bila error di dalam Node. Langkah ini menangkap

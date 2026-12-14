@@ -882,6 +882,10 @@ export async function processMessage(message, env, options = {}) {
           })
         }));
         await addHistory(env, chatId, cleaned);
+        if (history.length + cleaned.length >= Math.max(24, maxHistory - 4)) {
+          const { compactChatSession } = await import("../agent/session-compact.js");
+          await compactChatSession(env, chatId, { keepRecent: 10, minMessages: 20 }).catch(() => {});
+        }
         await trimHistory(env, chatId, maxHistory);
       }
     } else if (result.finalText) {
@@ -901,6 +905,10 @@ export async function processMessage(message, env, options = {}) {
           })
         }));
         await addHistory(env, chatId, cleaned);
+        if (history.length + cleaned.length >= Math.max(24, maxHistory - 4)) {
+          const { compactChatSession } = await import("../agent/session-compact.js");
+          await compactChatSession(env, chatId, { keepRecent: 10, minMessages: 20 }).catch(() => {});
+        }
         await trimHistory(env, chatId, maxHistory);
       }
     } else {

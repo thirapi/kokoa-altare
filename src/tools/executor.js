@@ -28,6 +28,7 @@ import {
 } from "../db/index.js";
 
 import { withCoAuthor, coAuthorTrailer, ownerIdentity, withPrFooter } from "../utils/attribution.js";
+import { getActiveMcpManager } from "../mcp/manager.js";
 
 // Merge hanya bila PR bisa di-merge dan CI tidak gagal/masih berjalan.
 // Dilempar sebagai error -> user diberi tahu alasannya (lihat grantedToolFailure).
@@ -78,6 +79,34 @@ export async function executeTool(name, args, env, chatId) {
         Accept: "application/vnd.github.v3.diff",
       });
     }
+    case "getPRComments": {
+      const pull_number = parseInt(args.pull_number, 10);
+      const base = `repos/${args.owner}/${args.repo}`;
+      const [issueComments, reviewComments, reviews] = await Promise.all([
+        callGitHubAPI(env, `${base}/issues/${pull_number}/comments?per_page=30`).catch(() => []),
+        callGitHubAPI(env, `${base}/pulls/${pull_number}/comments?per_page=30`).catch(() => []),
+        callGitHubAPI(env, `${base}/pulls/${pull_number}/reviews?per_page=30`).catch(() => []),
+      ]);
+      const trunc = (s, n = 1000) => String(s || "").slice(0, n);
+      return {
+        pull_number,
+        reviews: (Array.isArray(reviews) ? reviews : []).slice(0, 30).map((r) => ({
+          author: r.user?.login || null,
+          state: r.state || null,
+          body: trunc(r.body),
+        })),
+        review_comments: (Array.isArray(reviewComments) ? reviewComments : []).slice(0, 30).map((c) => ({
+          author: c.user?.login || null,
+          path: c.path || null,
+          line: c.line ?? c.original_line ?? null,
+          body: trunc(c.body),
+        })),
+        issue_comments: (Array.isArray(issueComments) ? issueComments : []).slice(0, 30).map((c) => ({
+          author: c.user?.login || null,
+          body: trunc(c.body),
+        })),
+      };
+    }
     case "createGitHubIssue": {
       const endpoint = `repos/${args.owner}/${args.repo}/issues`;
       return callGitHubAPI(env, endpoint, "POST", {
@@ -107,11 +136,24 @@ export async function executeTool(name, args, env, chatId) {
         : [];
       const manifests = ["package.json", "go.mod", "pyproject.toml", "Cargo.toml", "composer.json"];
       const foundManifest = rootEntries.find((e) => e.type === "file" && manifests.includes(e.name));
+      const foundRules = rootEntries.find((e) => e.type === "file" && (e.name === "AGENTS.md" || e.name === "CLAUDE.md"));
+      const [mRes, rulesRes] = await Promise.all([
+        foundManifest ? callGitHubAPI(env, `${base}/contents/${foundManifest.name}${refQuery}`).catch(() => null) : Promise.resolve(null),
+        foundRules ? callGitHubAPI(env, `${base}/contents/${foundRules.name}${refQuery}`).catch(() => null) : Promise.resolve(null),
+      ]);
       let manifest = null;
-      if (foundManifest) {
-        const mRes = await callGitHubAPI(env, `${base}/contents/${foundManifest.name}${refQuery}`).catch(() => null);
-        if (mRes?.encoding === "base64" && mRes.content) {
-          manifest = { name: foundManifest.name, content: decodeGitHubBase64(mRes.content).slice(0, 2500) };
+      if (mRes?.encoding === "base64" && mRes.content) {
+        manifest = { name: foundManifest.name, content: decodeGitHubBase64(mRes.content).slice(0, 2500) };
+      }
+      let project_rules = null;
+      if (rulesRes?.encoding === "base64" && rulesRes.content) {
+        project_rules = { name: foundRules.name, content: decodeGitHubBase64(rulesRes.content).slice(0, 3000) };
+        if (env?.CHAT_HISTORY?.put) {
+          await env.CHAT_HISTORY.put(
+            `repo_rules:${args.owner}/${args.repo}`,
+            JSON.stringify(project_rules),
+            { expirationTtl: 21600 }
+          ).catch(() => {});
         }
       }
       let readme = null;
@@ -128,6 +170,7 @@ export async function executeTool(name, args, env, chatId) {
         open_issues_count: meta?.open_issues_count ?? null,
         root_entries: rootEntries,
         manifest,
+        project_rules,
         readme,
       };
     }
@@ -259,6 +302,8 @@ export async function executeTool(name, args, env, chatId) {
           target_repo: args.target_repo,
           instruction: args.instruction,
           mode,
+          branch: args.branch || "",
+          pr_number: args.pr_number ? String(args.pr_number) : "",
           chat_id: chatId,
           context_id: args.context_id || "",
           worker_url: args.worker_url || env.WORKER_URL || "",
@@ -493,7 +538,13 @@ export async function executeTool(name, args, env, chatId) {
     case "createTrelloBoard": {
       return await createTrelloBoard(env, chatId, args.name, args.desc);
     }
-    default:
+    default: {
+      if (String(name).startsWith("mcp__")) {
+        const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+        if (!mgr) throw new Error(`MCP manager belum aktif untuk tool "${name}".`);
+        return await mgr.callTool(name, args || {});
+      }
       throw new Error(`Tool "${name}" tidak dikenal atau belum diimplementasikan.`);
+    }
   }
 }

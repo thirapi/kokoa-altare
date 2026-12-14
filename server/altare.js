@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import worker from "../src/index.js";
 import { openDatabase, createD1, createKV } from "./sqlite-bindings.js";
 import { startTelegramPolling } from "./telegram-polling.js";
+import { createMcpManager, setActiveMcpManager } from "../src/mcp/manager.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -199,6 +200,19 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   if (!env.RUNNER_SECRET || env.RUNNER_SECRET.length < 16) console.error("[altare] RUNNER_SECRET belum diset");
   if (!env.TELEGRAM_BOT_TOKEN) console.error("[altare] TELEGRAM_BOT_TOKEN belum diset");
 
+  const mcpManager = createMcpManager({
+    configPath: pe.MCP_CONFIG_PATH || "/etc/kokoa-altare/mcp.json",
+    env: pe,
+  });
+  setActiveMcpManager(mcpManager);
+  env.MCP_MANAGER = mcpManager;
+  mcpManager.init().then((statuses) => {
+    if (statuses.length > 0) {
+      const okCount = statuses.filter((s) => s.connected).length;
+      console.log(`[MCP] aktif: ${okCount}/${statuses.length} server (${mcpManager.getToolCount()} tool)`);
+    }
+  }).catch((e) => console.error("[MCP] init error:", e?.message || e));
+
   const port = Number(pe.PORT) || 8090;
   const host = pe.HOST || "127.0.0.1"; // publik hanya lewat cloudflared
   const app = createAltareHost({ env });
@@ -233,6 +247,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     console.log(`[altare] ${sig}: tunggu pekerjaan berjalan maks ${graceMs / 1000}s`);
     const left = await app.drain(graceMs);
     if (left) console.warn(`[altare] ${left} pekerjaan terputus saat shutdown`);
+    await mcpManager.close().catch(() => {});
     db.close();
     process.exit(0);
   };

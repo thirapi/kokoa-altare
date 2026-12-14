@@ -8,6 +8,8 @@ import { withNetworkRetry } from "../utils/net.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
 import { buildToolRoutingGuide } from "./groq.js";
+import { getSessionSummary } from "../agent/session-compact.js";
+import { getMcpToolDeclarations } from "../agent/registry.js";
 
 const personaReinforcement =
   "[IDENTITAS - WAJIB] " +
@@ -157,6 +159,12 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
 
   // Scope umum: cabut SEMUA konteks repo/code dari system prompt (bukan cuma imbauan).
   const isGeneralScope = scope === 'general';
+  const sessionSummary = !isGeneralScope && chatId
+    ? await getSessionSummary(env, chatId).catch(() => null)
+    : null;
+  const sessionSummaryBlock = sessionSummary
+    ? `[Ringkasan sesi sebelumnya:]\n${sessionSummary}`
+    : null;
   const generalLimitsContext =
     "[batasan lingkungan:]\n" +
     "- kerjakan langsung permintaan user (cari info/gambar/lagu, jawab pertanyaan)\n" +
@@ -166,6 +174,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     systemInstruction,
     memoryContext,
     relevantMemoriesBlock(env.__RELEVANT_MEMORIES),
+    sessionSummaryBlock,
     skillsBlock || null,
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
@@ -187,6 +196,10 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     .filter(Boolean)
     .join("\n\n");
   let tools = [...githubTools, ...trelloTools];
+  const mcpDecls = getMcpToolDeclarations();
+  if (mcpDecls.length > 0) {
+    tools.push({ functionDeclarations: mcpDecls });
+  }
   // Mode umum: sembunyikan tool repo/file agar model tidak nyasar ke repo aktif
   // (Groq & OpenRouter sudah punya filter ini; Gemini kemarin belum).
   if (scope === 'general') {

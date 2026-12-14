@@ -48,4 +48,35 @@ describe("GitHub Actions tools", () => {
     expect(out.manifest).toEqual({ name: "package.json", content: '{"name":"kokoa"}' });
     expect(validateToolArgs("getRepoOverview", { owner: "thirapi", repo: "kokoa-altare" }).valid).toBe(true);
   });
+
+  it("getRepoOverview memuat dan meng-cache AGENTS.md ke project_rules, dan getPRComments mengambil review + komentar paralel", async () => {
+    const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+    const kv = { put: vi.fn(async () => {}) };
+    callGitHubAPI
+      .mockResolvedValueOnce({ full_name: "a/b" })
+      .mockResolvedValueOnce([{ name: "AGENTS.md", type: "file", size: 40 }])
+      .mockResolvedValueOnce({ encoding: "base64", content: b64("# Rules") })
+      .mockResolvedValueOnce({ encoding: "base64", content: b64("Selalu jalankan vitest") });
+
+    const ov = await executeTool("getRepoOverview", { owner: "a", repo: "b" }, { CHAT_HISTORY: kv }, "1");
+    expect(ov.project_rules).toEqual({ name: "AGENTS.md", content: "Selalu jalankan vitest" });
+    expect(kv.put).toHaveBeenCalledWith("repo_rules:a/b", expect.stringContaining("AGENTS.md"), { expirationTtl: 21600 });
+
+    callGitHubAPI.mockReset();
+    callGitHubAPI
+      .mockResolvedValueOnce([{ user: { login: "alice" }, body: "tolong rapikan" }])
+      .mockResolvedValueOnce([{ user: { login: "bob" }, path: "src/a.js", line: 12, body: "rename var" }])
+      .mockResolvedValueOnce([{ user: { login: "bob" }, state: "CHANGES_REQUESTED", body: "perlu revisi" }]);
+
+    const prc = await executeTool("getPRComments", { owner: "a", repo: "b", pull_number: 7 }, {}, "1");
+    expect(prc.pull_number).toBe(7);
+    expect(prc.issue_comments[0]).toEqual({ author: "alice", body: "tolong rapikan" });
+    expect(prc.review_comments[0]).toEqual({ author: "bob", path: "src/a.js", line: 12, body: "rename var" });
+    expect(prc.reviews[0]).toEqual({ author: "bob", state: "CHANGES_REQUESTED", body: "perlu revisi" });
+
+    callGitHubAPI.mockClear();
+    callGitHubAPI.mockResolvedValueOnce({});
+    await executeTool("triggerDeveloperWorkflow", { target_repo: "a/b", instruction: "revisi", branch: "fix/pr7", pr_number: 7 }, {}, "9");
+    expect(callGitHubAPI.mock.calls[0][3].client_payload).toMatchObject({ branch: "fix/pr7", pr_number: "7" });
+  });
 });

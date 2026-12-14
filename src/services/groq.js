@@ -7,6 +7,8 @@ import { withNetworkRetry } from "../utils/net.js";
 import { detectScope, extractLatestUserText, isRepoTool, recentUserTexts } from "../agent/scope.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
+import { getSessionSummary } from "../agent/session-compact.js";
+import { getMcpToolDeclarations } from "../agent/registry.js";
 import { getRecentMemories } from "../db/index.js";
 
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
@@ -72,7 +74,7 @@ const TRELLO_TOOLS = [
 const TRELLO_KEYWORDS = ['trello', 'kanban', 'backlog', 'sprint', 'board tugas', 'kartu trello', 'tiket'];
 
 const GITHUB_TOOLS = [
-  'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent',
+  'listGitHubIssues', 'getPRDiff', 'getPRComments', 'createGitHubIssue', 'getFileContent',
   'getRepoOverview',
   'createOrUpdateFile', 'createBranch', 'createPullRequest', 'mergePullRequest', 'addLabels',
   'assignUser', 'createIssueComment', 'updateIssueState', 'updatePRState',
@@ -118,7 +120,7 @@ export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [
     || scope === 'general'
     || (scope === 'continue' && MEDIA_KEYWORDS.some(kw => histText.includes(kw)));
 
-  return openAITools.filter(tool => {
+  const selected = openAITools.filter(tool => {
     const name = tool.function.name;
     if (dropNicheTools && GROQ_DROPPED_TOOLS.has(name)) return false;
     if (ESSENTIAL_TOOLS.includes(name)) return true;
@@ -127,6 +129,20 @@ export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [
     if (needsMedia && MEDIA_TOOLS.includes(name)) return true;
     return false;
   });
+
+  if (!dropNicheTools) {
+    for (const fn of getMcpToolDeclarations()) {
+      selected.push({
+        type: "function",
+        function: {
+          name: fn.name,
+          description: fn.description,
+          parameters: convertParamsToOpenAI(fn.parameters),
+        },
+      });
+    }
+  }
+  return selected;
 }
 
 function estimateTokens(str) {
@@ -297,11 +313,19 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     "[PANGGILAN DIRI] jangan sebut dirimu 'sender'; pakai 'aku' atau 'cocoa'.";
   const personaBlock = (env.GEMINI_SYSTEM_PERSONA || "").trim() ? miniPersona : personaReinforcement;
 
+  const sessionSummary = !isGeneralScope && chatId
+    ? await getSessionSummary(env, chatId).catch(() => null)
+    : null;
+  const sessionSummaryBlock = sessionSummary
+    ? `[Ringkasan sesi sebelumnya:]\n${sessionSummary}`
+    : null;
+
   const finalSystemInstruction = [
     systemPersona,
     systemInstruction,
     memoryContext,
     relevantMemoriesBlock(env.__RELEVANT_MEMORIES),
+    sessionSummaryBlock,
     skillsBlock || null,
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,

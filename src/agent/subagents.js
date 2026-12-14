@@ -32,12 +32,13 @@ export const SUBAGENT_ROLES = {
       "searchInFiles",
       "listGitHubIssues",
       "getPRDiff",
+      "getPRComments",
       "checkWorkflowStatus",
     ],
   },
   reviewer: {
     defaultTier: "smart",
-    tools: ["getPRDiff", "getFileContent", "searchInFiles", "listDirectoryContents"],
+    tools: ["getPRDiff", "getPRComments", "getFileContent", "searchInFiles", "listDirectoryContents"],
   },
   analyst: {
     defaultTier: "smart",

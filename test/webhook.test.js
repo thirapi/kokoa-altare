@@ -60,6 +60,27 @@ describe("handleWebhook", () => {
     expect(sendTelegramMessage).toHaveBeenCalledWith(env.TELEGRAM_BOT_TOKEN, "111", expect.stringContaining("ga ada tugas"));
   });
 
+  it("/compact merangkum sesi atau memberi tahu bila obrolan masih singkat", async () => {
+    const { sendTelegramMessage } = await import("../src/services/telegram.js");
+    db.getHistory = vi.fn(async () => [{ role: "user", parts: [{ text: "hi" }] }]);
+    await handleWebhook(post(update("/compact")), env, ctx);
+    await ctx.flush();
+    expect(sendTelegramMessage).toHaveBeenCalledWith(env.TELEGRAM_BOT_TOKEN, "111", expect.stringContaining("masih singkat"));
+  });
+
+  it("/mcp melaporkan status server MCP yang aktif", async () => {
+    const { sendTelegramMessage } = await import("../src/services/telegram.js");
+    env.MCP_MANAGER = {
+      status: () => [{ name: "docs", transport: "http", connected: true, toolCount: 2, readOnly: true, error: null }],
+      getToolCount: () => 2,
+    };
+    await handleWebhook(post(update("/mcp")), env, ctx);
+    await ctx.flush();
+    expect(sendTelegramMessage).toHaveBeenCalledWith(
+      env.TELEGRAM_BOT_TOKEN, "111", expect.stringContaining("docs")
+    );
+  });
+
   it("/trace menampilkan jejak tugas terakhir", async () => {
     const { sendTelegramMessage } = await import("../src/services/telegram.js");
     await handleWebhook(post(update("/trace")), env, ctx);

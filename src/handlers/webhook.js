@@ -122,7 +122,7 @@ export async function handleWebhook(request, env, ctx) {
       const botIdent = await getBotIdentity(env).catch(() => null);
       const isMentioned = isBotMentioned(message, botIdent);
       const _lc = text.trim().toLowerCase();
-      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build" || _lc === "/cancel" || _lc === "/stop";
+      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build" || _lc === "/cancel" || _lc === "/stop" || _lc === "/compact" || _lc.startsWith("/mcp");
       if (!isMentioned && !isExplicitCommand && !message.isCallback) {
         return new Response("OK", { status: 200 });
       }
@@ -306,12 +306,60 @@ export async function handleWebhook(request, env, ctx) {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);
         await clearHistory(env, chatId);
+        await import("../agent/session-compact.js").then((m) => m.clearSessionSummary(env, chatId)).catch(() => {});
         await releaseChatLock(env, chatId);
         await sendTelegramMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
           "oke, memorinya udh aku hapus ya. yuk kita mulai obrolan baru lagi, mau bahas apa nih?",
         );
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/compact") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        try {
+          const { compactChatSession } = await import("../agent/session-compact.js");
+          const res = await compactChatSession(env, chatId, { keepRecent: 8, minMessages: 10 });
+          const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+          const msg = res.compacted
+            ? `sip! ${res.summarizedCount} pesan lama sudah aku ringkas (${res.keptCount} pesan terbaru tetap disimpan).\n\n<b>Ringkasan aktif:</b>\n${escHtml(res.summary.slice(0, 800))}`
+            : `obrolan masih singkat (${res.keptCount} pesan), belum perlu di-compact kok wkwk`;
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg);
+        } catch (err) {
+          console.error("Compact error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal compact sesi nih, coba lagi nanti ya.");
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/mcp" || normalizedText === "/mcp reload") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        try {
+          const { getActiveMcpManager } = await import("../mcp/manager.js");
+          const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+          if (!mgr) {
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "MCP client belum diinisialisasi di host ini.");
+            return;
+          }
+          const statuses = normalizedText === "/mcp reload" ? await mgr.reload() : mgr.status();
+          if (!statuses || statuses.length === 0) {
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "belum ada server MCP yang dikonfigurasi (cek `/etc/kokoa-altare/mcp.json`).");
+            return;
+          }
+          const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+          const lines = statuses.map((s) =>
+            `• <b>${escHtml(s.name)}</b> (${escHtml(s.transport)}) — ${s.connected ? `✅ ${s.toolCount} tool` : `❌ ${escHtml(s.error || "offline")}`}${s.readOnly ? " [read-only]" : ""}`
+          );
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `<b>Status Server MCP (${mgr.getToolCount()} tool):</b>\n\n${lines.join("\n")}`);
+        } catch (err) {
+          console.error("MCP command error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal memproses perintah /mcp.");
+        }
       })());
       return new Response("OK", { status: 200 });
     }
@@ -341,6 +389,7 @@ export async function handleWebhook(request, env, ctx) {
             ],
             [
               { text: "🔓 Unblock Cooldown", callback_data: "/unblock" },
+              { text: "🗜️ Compact Chat", callback_data: "/compact" },
               { text: "🛑 Stop Tugas", callback_data: "/cancel" }
             ]
           ]

@@ -1,3 +1,5 @@
+import { isReadOnlyTool } from "./registry.js";
+
 // Approval gate ala Opencode/Cline: tool berisiko tinggi wajib dikonfirmasi
 // user via tombol inline sebelum dieksekusi. Loop di-pause (snapshot),
 // dilanjutkan lagi saat user klik ✅ / ❌ (suspend → resume).
@@ -38,6 +40,7 @@ export function isHighRiskTool(name) {
 // Keputusan akhir: butuh tombol izin atau tidak.
 export function needsApproval(name, args = {}) {
   if (HIGH_RISK_TOOLS.has(name)) return true;
+  if (String(name).startsWith("mcp__")) return !isReadOnlyTool(name);
   if (name === 'runCommand' || name === 'executeCommand') return isRiskyCommand(args?.command);
   return false;
 }
