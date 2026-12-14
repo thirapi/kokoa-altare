@@ -2,6 +2,7 @@
 // Mendukung Telegram Long Polling (default) maupun Webhook HTTP, cron tiap menit,
 // dan backup harian SQLite.
 import http from "node:http";
+import { setDefaultAutoSelectFamily } from "node:net";
 import { readFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -188,6 +189,7 @@ export function backupDatabase(db, dir, keep = 7) {
 
 // Dijalankan langsung: node server/altare.js
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+  setDefaultAutoSelectFamily?.(false);
   const pe = process.env;
   const dataDir = pe.KOKOA_DATA_DIR || "/var/lib/kokoa-altare";
   mkdirSync(dataDir, { recursive: true });
