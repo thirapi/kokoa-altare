@@ -58,7 +58,7 @@ export async function getValidModelsForProvider(providerName, apiKey, defaultMod
   const fallbackModels = defaultModelsStr.split(",").map((m) => m.trim()).filter(Boolean);
   if (!apiKey || !env?.CHAT_HISTORY) return fallbackModels;
 
-  const cacheKey = `live_models:${providerName}`;
+  const cacheKey = `live_models:${providerName}:${fallbackModels.join(",")}`;
   try {
     const cached = await env.CHAT_HISTORY.get(cacheKey);
     if (cached) return JSON.parse(cached);
