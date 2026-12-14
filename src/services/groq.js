@@ -72,6 +72,7 @@ const TRELLO_KEYWORDS = ['trello', 'kanban'];
 
 const GITHUB_TOOLS = [
   'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent',
+  'getRepoOverview',
   'createOrUpdateFile', 'createPullRequest', 'mergePullRequest', 'addLabels',
   'assignUser', 'createIssueComment', 'updateIssueState', 'updatePRState',
   'listDirectoryContents', 'deleteFile', 'searchInFiles',
@@ -92,10 +93,14 @@ const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',
   'repository', 'file', 'commit', 'code', 'branch', 'merge',
   'workflow', 'deploy', 'clone', 'push', 'pull', 'git'];
 
-export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = []) {
+export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [], maybeOptions = {}) {
   const historyTexts = Array.isArray(historyTextsOrFlag)
     ? historyTextsOrFlag
     : (Array.isArray(maybeHistoryTexts) ? maybeHistoryTexts : []);
+  const options = (maybeHistoryTexts && !Array.isArray(maybeHistoryTexts) && typeof maybeHistoryTexts === 'object')
+    ? maybeHistoryTexts
+    : (maybeOptions || {});
+  const dropNicheTools = options.dropNicheTools ?? true;
   const lower = String(text || '').toLowerCase();
   // Scope ikut menentukan: keyword sering lolos untuk tugas repo
   // (mis. "init project go di thirapi/htmx" tanpa kata github/clone),
@@ -114,7 +119,7 @@ export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [
 
   return openAITools.filter(tool => {
     const name = tool.function.name;
-    if (GROQ_DROPPED_TOOLS.has(name)) return false;
+    if (dropNicheTools && GROQ_DROPPED_TOOLS.has(name)) return false;
     if (ESSENTIAL_TOOLS.includes(name)) return true;
     if (needsGithub && GITHUB_TOOLS.includes(name)) return true;
     if (needsTrello && TRELLO_TOOLS.includes(name)) return true;
@@ -235,8 +240,9 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
 
   const limitsContext =
     "[batasan lingkungan:]\n" +
-    "- kamu jalan di server native Altare (waktu eksekusi sampai 10 menit)\n" +
-    "- kamu punya akses FULL GitHub API (getFileContent, createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
+    "- kamu jalan di server native Altare (waktu eksekusi sampai 30 menit)\n" +
+    "- kamu punya akses FULL GitHub API (getRepoOverview, getFileContent, createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
+    "- untuk mengenal repo dengan cepat, panggil `getRepoOverview` lebih dulu (1x panggil langsung dapat metadata, struktur root, README, dan manifest)\n" +
     "- kamu bisa akses web search dan memory\n" +
     "- untuk clone repo lokal, baca banyak file sekaligus, atau menjalankan perintah shell/test -> delegasikan ke GitHub Actions via `triggerDeveloperWorkflow`\n" +
     "- kalo tugasnya simple (baca/edit 1-2 file, bikin issue, review PR) — kerjain langsung pake tool GitHub API";
@@ -469,6 +475,9 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
     const sysCount = convMessages.filter(m => m.role === 'system').length;
     convMessages.splice(sysCount, 0, insertMsg);
   }
+  if (!convMessages.some(m => m.role === 'user')) {
+    convMessages.push({ role: 'user', content: userText || 'lanjutkan' });
+  }
 
   const buildPayload = (msgs) => ({
     model,
@@ -517,7 +526,12 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
     if (tooLarge) {
       console.warn(`[Groq] Payload too large, retrying with emergency compaction...`);
       const sysMsgs = convMessages.filter(m => m.role === 'system').slice(0, 1);
-      const tail = convMessages.filter(m => m.role !== 'system').slice(-2);
+      const nonSys = convMessages.filter(m => m.role !== 'system');
+      const tail = nonSys.slice(-2);
+      if (!tail.some(m => m.role === 'user')) {
+        const lastUser = [...nonSys].reverse().find(m => m.role === 'user');
+        tail.unshift(lastUser || { role: "user", content: userText || "lanjutkan" });
+      }
       response = await sendOnce(buildPayload([...sysMsgs, ...tail]));
         if (!response.ok) {
           const retryData = await response.text();

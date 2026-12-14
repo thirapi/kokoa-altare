@@ -15,13 +15,13 @@ export const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024;
 
 // Nilai bawaan host Altare (bisa ditimpa /etc/kokoa-altare/env).
 export const ALTARE_DEFAULTS = {
-  EXECUTION_TIMEOUT_MS: "600000",      // agent loop maks 10 menit
-  AGENT_ITERATION_TIMEOUT_MS: "90000", // satu langkah model/tool maks 90 detik
-  MAX_AGENT_ITERATIONS: "80",
-  MAX_HISTORY: "40",                   // pesan riwayat per chat
-  LOCK_TTL_SECONDS: "660",             // > EXECUTION_TIMEOUT_MS + pengiriman
-  PROVIDER_REQUEST_TIMEOUT_MS: "60000", // satu request ke provider AI
-  TELEGRAM_TRANSPORT: "polling",       // "polling" (default) atau "webhook"
+  EXECUTION_TIMEOUT_MS: "1800000",      // agent loop maks 30 menit
+  AGENT_ITERATION_TIMEOUT_MS: "180000", // satu langkah model/tool maks 3 menit
+  MAX_AGENT_ITERATIONS: "120",
+  MAX_HISTORY: "40",                    // pesan riwayat per chat
+  LOCK_TTL_SECONDS: "1920",             // > EXECUTION_TIMEOUT_MS + pengiriman
+  PROVIDER_REQUEST_TIMEOUT_MS: "120000", // satu request ke provider AI
+  TELEGRAM_TRANSPORT: "polling",        // "polling" (default) atau "webhook"
 };
 
 // Konfigurasi non-rahasia aplikasi (persona, model, urutan provider).

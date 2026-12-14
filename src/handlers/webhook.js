@@ -7,6 +7,7 @@ import { clearHistory, acquireChatLock, releaseChatLock } from "../db/index.js";
 import { logError, getRecentErrors } from "../utils/logger.js";
 import { isValidTelegramWebhook } from "../utils/auth.js";
 import { getChatState, markUpdateSeen } from "../db/chat-state.js";
+import { cancelActiveRun } from "../agent/active-runs.js";
 
 // Identitas bot sendiri (untuk filter mention grup: hanya balas kalau BOT yang di-tag,
 // bukan saat user tag orang lain). Di-cache 7 hari di KV; bisa dioverride via BOT_USERNAME.
@@ -121,7 +122,7 @@ export async function handleWebhook(request, env, ctx) {
       const botIdent = await getBotIdentity(env).catch(() => null);
       const isMentioned = isBotMentioned(message, botIdent);
       const _lc = text.trim().toLowerCase();
-      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build";
+      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build" || _lc === "/cancel" || _lc === "/stop";
       if (!isMentioned && !isExplicitCommand && !message.isCallback) {
         return new Response("OK", { status: 200 });
       }
@@ -281,6 +282,26 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
+    // Command /cancel atau /stop: hentikan paksa agent loop yang sedang berjalan
+    if (normalizedText === "/cancel" || normalizedText === "/stop") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        const cancelled = cancelActiveRun(chatId);
+        await env.CHAT_HISTORY.delete(`pending:${chatId}`).catch(() => {});
+        if (!cancelled) {
+          await Promise.resolve(releaseChatLock(env, chatId)).catch(() => {});
+        }
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          cancelled
+            ? "oke, tugas yang lagi jalan udah aku hentikan ya!"
+            : "lagi ga ada tugas yang jalan kok."
+        );
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
     if (normalizedText === "/start" || normalizedText === "/reset") {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);
@@ -319,7 +340,8 @@ export async function handleWebhook(request, env, ctx) {
               { text: "🐞 Debug Logs", callback_data: "/logs" }
             ],
             [
-              { text: "🔓 Unblock Cooldown", callback_data: "/unblock" }
+              { text: "🔓 Unblock Cooldown", callback_data: "/unblock" },
+              { text: "🛑 Stop Tugas", callback_data: "/cancel" }
             ]
           ]
         };
@@ -434,7 +456,7 @@ export async function handleWebhook(request, env, ctx) {
 
     const acquired = await acquireChatLock(env, chatId);
     if (!acquired) {
-      console.log(`Chat ${chatId} locked (D1), queueing message.`);
+      console.log(`Chat ${chatId} locked (SQLite), queueing message.`);
       await env.CHAT_HISTORY.put(`pending:${chatId}`, JSON.stringify({
         updateId, text: message.text, caption: message.caption,
         photo: message.photo, voice: message.voice,

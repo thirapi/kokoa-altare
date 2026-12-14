@@ -84,6 +84,25 @@ export const githubTools = [
         },
       },
       {
+        name: "getRepoOverview",
+        description: "Mengambil ringkasan repositori GitHub dalam 1 panggilan (metadata repo, isi folder root, README terpotong, dan manifest seperti package.json/go.mod/pyproject.toml). Lebih hemat giliran daripada memanggil beberapa tool terpisah.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            owner: {
+              type: "STRING",
+              description: "Username atau organisasi pemilik repo.",
+            },
+            repo: { type: "STRING", description: "Nama repositori." },
+            ref: {
+              type: "STRING",
+              description: "Nama branch/tag/SHA opsional.",
+            },
+          },
+          required: ["owner", "repo"],
+        },
+      },
+      {
         name: "createOrUpdateFile",
         description: "Membuat baru atau memperbarui file yang sudah ada di repositori GitHub.",
         parameters: {

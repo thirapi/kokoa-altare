@@ -3,7 +3,7 @@
   "GHA_DISPATCH_REPO": "thirapi/kokoa-altare",
   "GROQ_ENABLED": "true",
   "AI_PROVIDERS": "nvidia,openrouter,groq,gemini,cerebras",
-  "NVIDIA_MODELS": "nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-bolt-e4b,nvidia/nemotron-3-ultra-550b-a55b",
+  "NVIDIA_MODELS": "nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3.5-bolt-e4b,nvidia/nemotron-3-ultra-550b-a55b",
   "GEMINI_MODELS": "gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview",
   "GROQ_MODELS": "openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b",
   "OPENROUTER_MODELS": "openrouter/free,nvidia/nemotron-3-super-120b-a12b:free,openai/gpt-oss-120b:free,openai/gpt-oss-20b:free",

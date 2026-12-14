@@ -32,4 +32,20 @@ describe("GitHub Actions tools", () => {
     expect(dispatchRepo({})).toBe("thirapi/kokoa-agent");
     expect(dispatchRepo({ GHA_DISPATCH_REPO: "x/y" })).toBe("x/y");
   });
+
+  it("getRepoOverview mengambil metadata, root entries, readme, dan manifest secara paralel", async () => {
+    const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+    callGitHubAPI
+      .mockResolvedValueOnce({ full_name: "thirapi/kokoa-altare", description: "bot", default_branch: "main", language: "JavaScript", stargazers_count: 1, open_issues_count: 0 })
+      .mockResolvedValueOnce([{ name: "src", type: "dir" }, { name: "package.json", type: "file", size: 120 }, { name: "README.md", type: "file", size: 50 }])
+      .mockResolvedValueOnce({ encoding: "base64", content: b64("# Kokoa Altare\nHalo") })
+      .mockResolvedValueOnce({ encoding: "base64", content: b64('{"name":"kokoa"}') });
+
+    const out = await executeTool("getRepoOverview", { owner: "thirapi", repo: "kokoa-altare" }, {}, "1");
+    expect(out.full_name).toBe("thirapi/kokoa-altare");
+    expect(out.root_entries).toHaveLength(3);
+    expect(out.readme).toContain("Kokoa Altare");
+    expect(out.manifest).toEqual({ name: "package.json", content: '{"name":"kokoa"}' });
+    expect(validateToolArgs("getRepoOverview", { owner: "thirapi", repo: "kokoa-altare" }).valid).toBe(true);
+  });
 });

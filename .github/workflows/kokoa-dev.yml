@@ -13,8 +13,8 @@ concurrency:
 jobs:
   execute-task:
     runs-on: ubuntu-latest
-    # Default GitHub 6 jam; agent yang macet tidak boleh menggantung selama itu.
-    timeout-minutes: 30
+    # Default GitHub 6 jam; naikkan dari 30m ke 60m agar tugas besar + test-repair tidak terpotong.
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -40,6 +40,12 @@ jobs:
         env:
           INSTRUCTION: ${{ github.event.client_payload.instruction }}
           GLOBAL_WORKER_PAT: ${{ secrets.GLOBAL_WORKER_PAT }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          CEREBRAS_MODELS: ${{ vars.CEREBRAS_MODELS }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -58,14 +64,28 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
-          [ -n "$WORKER_URL" ] && [ -n "$CHAT_ID" ] || exit 0
+          [ -n "$CHAT_ID" ] || exit 0
           # Script sudah melapor hasil akhirnya sendiri -> jangan kirim dobel.
           [ -f "$RUNNER_TEMP/kokoa-reported" ] && exit 0
-          body=$(jq -n --arg c "$CHAT_ID" --arg r "$TARGET_REPO" \
-            --arg e "workflow GitHub Actions berhenti ($JOB_STATUS) sebelum selesai. log: $RUN_URL" \
-            '{chat_id: $c, type: "workflow_result", data: {status: "failed", repo: $r, error: $e}}')
-          curl -sS -m 20 -X POST "$WORKER_URL/api/runner-callback" \
-            -H "Authorization: Bearer $RUNNER_SECRET" \
-            -H "Content-Type: application/json" \
-            -d "$body" || true
+          cb_sent=0
+          if [ -n "$WORKER_URL" ]; then
+            body=$(jq -n --arg c "$CHAT_ID" --arg r "$TARGET_REPO" \
+              --arg e "workflow GitHub Actions berhenti ($JOB_STATUS) sebelum selesai. log: $RUN_URL" \
+              '{chat_id: $c, type: "workflow_result", data: {status: "failed", repo: $r, error: $e}}')
+            if curl -fsS -m 15 -X POST "$WORKER_URL/api/runner-callback" \
+              -H "Authorization: Bearer $RUNNER_SECRET" \
+              -H "Content-Type: application/json" \
+              -d "$body" >/dev/null 2>&1; then
+              cb_sent=1
+            fi
+          fi
+          if [ "$cb_sent" -eq 0 ] && [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            tg_body=$(jq -n --arg c "$CHAT_ID" \
+              --arg t "workflow GitHub Actions untuk $TARGET_REPO berhenti ($JOB_STATUS) sebelum selesai. log: $RUN_URL" \
+              '{chat_id: $c, text: $t}')
+            curl -fsS -m 15 -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
+              -H "Content-Type: application/json" \
+              -d "$tg_body" >/dev/null 2>&1 || true
+          fi

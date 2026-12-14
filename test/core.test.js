@@ -46,9 +46,29 @@ describe("harness", () => {
     expect(res).toEqual({ ok: false, error: "boom" });
   });
 
-  it("safeTruncate memotong output besar", () => {
-    expect(safeTruncate("a".repeat(20), 10)).toMatch(/^a{10}\n\n\.\.\. \[Hasil dipotong/);
-    expect(safeTruncate({ stdout: "b".repeat(20) }, 10).is_truncated).toBe(true);
+  it("timeout tool dibungkus sebagai error", async () => {
+    const res = await runHarnessToolCall(
+      "slowTool",
+      {},
+      {},
+      "1",
+      null,
+      {
+        toolTimeoutMs: 25,
+        toolExecutor: () => new Promise((r) => setTimeout(() => r("late"), 200)),
+      }
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/timeout/i);
+  });
+
+  it("safeTruncate memotong tengah dan menjaga awal + akhir", () => {
+    const input = "HEAD_12345" + "x".repeat(40) + "TAIL_67890";
+    const truncated = safeTruncate(input, 25);
+    expect(truncated).toContain("HEAD_12345");
+    expect(truncated).toContain("TAIL_67890");
+    expect(truncated).toContain("Hasil dipotong");
+    expect(safeTruncate({ stdout: "a" + "b".repeat(40) + "z" }, 20).is_truncated).toBe(true);
     expect(safeTruncate(null)).toBeNull();
   });
 

@@ -1,5 +1,7 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { execSync } from "child_process";
+import { compactWithEvicted, buildEvictedNoteMessage } from "../src/agent/compaction.js";
+import { headTailTruncate } from "./runner-tools.js";
 
 const shuffle = (array) => {
   for (let i = array.length - 1; i > 0; i--) {
@@ -9,9 +11,37 @@ const shuffle = (array) => {
   return array;
 };
 
-const blacklistedKeys = new Set();
-const blacklistedModels = new Set();
-const blacklistedCombos = new Set();
+const READ_ONLY_RUNNER_TOOLS = new Set([
+  "listDirectory",
+  "findFiles",
+  "readFile",
+  "searchInFiles",
+  "webSearch",
+  "webFetch",
+]);
+
+const OPENAI_ENDPOINTS = {
+  nvidia: {
+    url: "https://integrate.api.nvidia.com/v1/chat/completions",
+    errorPrefix: "NVIDIA_API_ERROR",
+  },
+  openrouter: {
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    errorPrefix: "OPENROUTER_API_ERROR",
+    extraHeaders: {
+      "HTTP-Referer": "https://github.com/thirapi/kokoa-altare",
+      "X-Title": "Cocoa Runner",
+    },
+  },
+  groq: {
+    url: "https://api.groq.com/openai/v1/chat/completions",
+    errorPrefix: "GROQ_API_ERROR",
+  },
+  cerebras: {
+    url: "https://api.cerebras.ai/v1/chat/completions",
+    errorPrefix: "CEREBRAS_API_ERROR",
+  },
+};
 
 const toolsDefinition = [
   {
@@ -22,34 +52,48 @@ const toolsDefinition = [
         parameters: {
           type: "OBJECT",
           properties: {
-            path: { type: "STRING", description: "Path direktori (contoh: '.', 'src/components')." }
+            path: { type: "STRING", description: "Path direktori (contoh: '.', 'src/components')." },
           },
-          required: ["path"]
-        }
+          required: ["path"],
+        },
       },
       {
-        name: "readFile",
-        description: "Membaca isi file teks secara lengkap.",
+        name: "findFiles",
+        description: "Mencari path file berdasarkan pola glob (mis. '*.test.js', 'src/**/*.ts') atau substring nama file di dalam repositori.",
         parameters: {
           type: "OBJECT",
           properties: {
-            path: { type: "STRING", description: "Path lengkap ke file (contoh: 'package.json')." }
+            pattern: { type: "STRING", description: "Pola glob atau potongan nama file (contoh: '*.js', 'auth', 'src/**/*.tsx')." },
+            dir: { type: "STRING", description: "Subdirektori awal pencarian opsional (default: '.')." },
           },
-          required: ["path"]
-        }
+          required: ["pattern"],
+        },
+      },
+      {
+        name: "readFile",
+        description: "Membaca isi file teks dengan nomor baris (default baris 1-250). Gunakan startLine/endLine untuk membaca bagian lain dari file besar.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            path: { type: "STRING", description: "Path lengkap ke file (contoh: 'package.json')." },
+            startLine: { type: "NUMBER", description: "Nomor baris awal (1-based, default 1)." },
+            endLine: { type: "NUMBER", description: "Nomor baris akhir opsional (default startLine + 249)." },
+          },
+          required: ["path"],
+        },
       },
       {
         name: "writeFile",
-        description: "MENULIS file baru atau MENIMPA file yang sudah ada. Untuk file BESAR (>2000 chars), tulis dalam beberapa bagian: panggil pertama dengan append=false (atau tanpa append dulu), lalu panggil berikutnya dengan append=true untuk menambahkan sisanya.",
+        description: "MENULIS file baru atau MENIMPA file yang sudah ada. Untuk perubahan kecil pada file yang sudah ada, utamakan `patchFile`.",
         parameters: {
           type: "OBJECT",
           properties: {
             path: { type: "STRING", description: "Path lengkap ke file." },
             content: { type: "STRING", description: "Isi file yang baru atau yang akan ditambahkan." },
-            append: { type: "BOOLEAN", description: "Set ke true untuk menambahkan ke file yang sudah ada (append mode). Default false (tulis dari awal)." }
+            append: { type: "BOOLEAN", description: "Set true untuk menambahkan ke akhir file. Default false." },
           },
-          required: ["path", "content"]
-        }
+          required: ["path", "content"],
+        },
       },
       {
         name: "deleteFile",
@@ -57,61 +101,76 @@ const toolsDefinition = [
         parameters: {
           type: "OBJECT",
           properties: {
-            path: { type: "STRING", description: "Path lengkap ke file yang akan dihapus." }
+            path: { type: "STRING", description: "Path lengkap ke file yang akan dihapus." },
           },
-          required: ["path"]
-        }
+          required: ["path"],
+        },
       },
       {
         name: "searchInFiles",
-        description: "Mencari teks/kata kunci di seluruh file dalam proyek (grep global). Gunakan ini untuk melacak di file dan baris mana suatu fungsi, variabel, atau kode tertentu berada. Mengecualikan node_modules, .next, dist, build.",
+        description: "Mencari teks/pola di file proyek (grep aman tanpa interpolasi shell, mengecualikan .git/node_modules/dist/build, maks 100 baris hasil).",
         parameters: {
           type: "OBJECT",
           properties: {
-            keyword: { type: "STRING", description: "Kata kunci atau pola regex yang ingin dicari." }
+            keyword: { type: "STRING", description: "Kata kunci atau pola regex yang dicari." },
+            path: { type: "STRING", description: "File atau direktori target opsional (default: '.')." },
+            include: { type: "STRING", description: "Filter glob nama file opsional (contoh: '*.js', '*.ts')." },
           },
-          required: ["keyword"]
-        }
+          required: ["keyword"],
+        },
       },
       {
         name: "patchFile",
-        description: "Mengganti sebagian kode (searchBlock) dalam file yang sudah ada dengan kode baru (replaceBlock). Alternatif yang LEBIH AMAN daripada writeFile jika hanya perlu mengedit beberapa baris pada file yang sudah ada. Gunakan ini ALIH-ALIH writeFile untuk perubahan kecil/lokal.",
+        description: "Mengganti blok kode pada file yang sudah ada secara atomik (menolak jika tidak ketemu atau ambigu >1 kecocokan). Mendukung 1 edit (`searchBlock`+`replaceBlock`) atau banyak edit sekaligus (`edits`).",
         parameters: {
           type: "OBJECT",
           properties: {
             path: { type: "STRING", description: "Path lengkap ke file yang akan dimodifikasi." },
-            searchBlock: { type: "STRING", description: "Kode/teks yang ada di file saat ini dan ingin diganti. HARUS cocok persis (termasuk indentasi/spasi)." },
-            replaceBlock: { type: "STRING", description: "Kode/teks baru sebagai pengganti." }
+            searchBlock: { type: "STRING", description: "Teks/kode persis yang akan diganti (harus unik di file)." },
+            replaceBlock: { type: "STRING", description: "Teks/kode baru pengganti." },
+            edits: {
+              type: "ARRAY",
+              description: "Daftar edit atomik { searchBlock, replaceBlock } untuk beberapa lokasi dalam satu file.",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  searchBlock: { type: "STRING" },
+                  replaceBlock: { type: "STRING" },
+                },
+                required: ["searchBlock", "replaceBlock"],
+              },
+            },
           },
-          required: ["path", "searchBlock", "replaceBlock"]
-        }
+          required: ["path"],
+        },
       },
       {
         name: "runCommand",
-        description: "Menjalankan perintah bash di terminal (contoh: 'npm run build', 'tsc', 'ls -la').",
+        description: "Menjalankan perintah bash di terminal (contoh: 'npm test', 'npm run build', 'npx tsc --noEmit').",
         parameters: {
           type: "OBJECT",
           properties: {
-            command: { type: "STRING", description: "Perintah bash yang akan dijalankan." }
+            command: { type: "STRING", description: "Perintah bash yang akan dijalankan." },
+            timeout: { type: "NUMBER", description: "Batas waktu detik opsional (10-300, default 120)." },
           },
-          required: ["command"]
-        }
+          required: ["command"],
+        },
       },
       {
         name: "finishTask",
-        description: "Panggil ini setelah semua tugas selesai.",
+        description: "Panggil ini setelah semua tugas selesai dan terverifikasi.",
         parameters: {
           type: "OBJECT",
           properties: {
-            commitMessage: { type: "STRING", description: "Mode CODE (WAJIB): pesan commit deskriptif dalam bahasa Inggris, contoh: 'feat: add dark mode toggle component'. Mode analysis: abaikan." },
-            branchName: { type: "STRING", description: "Mode CODE (opsional): executor akan generate otomatis dari instruksi. Isi hanya jika ingin nama branch khusus." },
-            prTitle: { type: "STRING", description: "Mode CODE (WAJIB): judul PR deskriptif. Mode analysis: abaikan." },
-            prBody: { type: "STRING", description: "Mode CODE: body PR opsional. Mode analysis: isi dengan laporan analisis." },
-            hasModifications: { type: "BOOLEAN", description: "Set ke true jika ada perubahan file. Di mode code, ini WAJIB true kecuali emang gak ada yg perlu diubah. Di mode analysis, selalu false." },
-            analysis: { type: "STRING", description: "Mode analysis: laporan analisis lengkap. Mode code: gausa diisi." }
+            commitMessage: { type: "STRING", description: "Mode CODE (WAJIB): pesan commit deskriptif dalam bahasa Inggris, contoh: 'feat: add dark mode toggle'." },
+            branchName: { type: "STRING", description: "Mode CODE (opsional)." },
+            prTitle: { type: "STRING", description: "Mode CODE (WAJIB): judul PR deskriptif." },
+            prBody: { type: "STRING", description: "Mode CODE: body PR opsional. Mode analysis: laporan analisis." },
+            hasModifications: { type: "BOOLEAN", description: "true jika ada perubahan file di mode code; false di mode analysis." },
+            analysis: { type: "STRING", description: "Mode analysis: laporan analisis lengkap." },
           },
-          required: ["hasModifications", "commitMessage", "prTitle"]
-        }
+          required: ["hasModifications", "commitMessage", "prTitle"],
+        },
       },
       {
         name: "webSearch",
@@ -119,10 +178,10 @@ const toolsDefinition = [
         parameters: {
           type: "OBJECT",
           properties: {
-            query: { type: "STRING", description: "Kata kunci pencarian." }
+            query: { type: "STRING", description: "Kata kunci pencarian." },
           },
-          required: ["query"]
-        }
+          required: ["query"],
+        },
       },
       {
         name: "webFetch",
@@ -130,101 +189,56 @@ const toolsDefinition = [
         parameters: {
           type: "OBJECT",
           properties: {
-            url: { type: "STRING", description: "URL halaman yang ingin dibaca." }
+            url: { type: "STRING", description: "URL halaman yang ingin dibaca." },
           },
-          required: ["url"]
-        }
-      }
-    ]
-  }
+          required: ["url"],
+        },
+      },
+    ],
+  },
 ];
 
 const codeModeInstruction = `Kamu adalah Senior Software Engineer (Kokoa Dev Agent) yang berjalan di dalam GitHub Actions Ubuntu Runner.
 Tugasmu adalah memperbaiki kode, menambahkan fitur, atau memecahkan masalah berdasarkan instruksi user.
 
-Kamu memiliki akses langsung ke sistem file lokal melalui tools:
-- listDirectory: untuk melihat isi folder.
-- readFile: untuk membaca file (lakukan ini dulu sebelum mengedit!).
-- searchInFiles: untuk mencari teks/kata kunci di seluruh file proyek (grep global). WAJIB gunakan ini jika ingin mencari fungsi, variabel, atau komponen tertentu.
-- writeFile: untuk menulis file baru atau menimpa file yang sudah ada.
-- patchFile: untuk mengganti sebagian kode dalam file yang sudah ada. Gunakan ini ALIH-ALIH writeFile jika hanya mengedit beberapa baris pada file yang sudah ada.
-- deleteFile: untuk menghapus file.
-- runCommand: untuk menjalankan perintah shell seperti 'npm install', 'npm run build', 'npx tsc --noEmit', atau 'grep'.
-- finishTask: panggil ini HANYA jika semua tugas sudah selesai, kode sudah diverifikasi (build/compile SUKSES), dan siap di-commit.
+Tools yang tersedia:
+- findFiles: mencari path file berdasarkan glob/nama (cepat, mengecualikan node_modules/.git).
+- listDirectory: melihat isi folder tertentu.
+- readFile: membaca file dengan nomor baris (default 250 baris; pakai startLine/endLine untuk file besar).
+- searchInFiles: mencari kode/simbol di seluruh file (bisa filter path & include).
+- patchFile: mengedit file yang sudah ada (harus unik; mendukung multi-edit lewat \`edits\`). Utamakan ini dibanding writeFile untuk file yang sudah ada!
+- writeFile: menulis file baru atau menimpa file.
+- deleteFile: menghapus file lokal.
+- runCommand: menjalankan perintah shell/build/test (timeout default 120s, maks 300s).
+- finishTask: panggil setelah semua perubahan + verifikasi build/test selesai.
 
-PENTING - BACA DENGAN SEKSAMA:
-1. LANGKAH 1 (Eksplorasi): Gunakan \`listDirectory\`, \`readFile\`, dan \`searchInFiles\` untuk memahami isi proyek. \`searchInFiles\` WAJIB digunakan untuk mencari fungsi/komponen tertentu.
-2. JANGAN PERNAH menginstal dependensi atau melakukan build sebelum memastikan file \`.gitignore\` sudah benar.
-3. LANGKAH 2 (Eksekusi): Gunakan \`patchFile\` untuk mengubah sebagian kecil file yang sudah ada. Gunakan \`writeFile\` hanya untuk file baru atau jika perubahan sangat besar. Jangan berhalusinasi telah membuat file jika kamu belum memanggil tool.
-4. JANGAN PERNAH memanggil \`finishTask\` jika kamu belum melakukan modifikasi kode.
-5. KAMU SUDAH DI ROOT REPO. Langsung buat file di direktori \`./\` (JANGAN gunakan \`mkdir\` atau \`git init\`).
-6. JANGAN PERNAH gunakan \`git add\`, \`git commit\`, atau \`git push\`. Executor akan melakukannya otomatis.
-7. JANGAN PERNAH menulis file menggunakan \`runCommand\` (seperti \`echo "..." > file\`). Gunakan \`writeFile\` atau \`patchFile\`.
-8. Perintah \`cd\` di dalam \`runCommand\` tidak bersifat persisten. Gabungkan dengan '&&' jika perlu (contoh: \`cd folder && npm run build\`).
-9. LANGKAH 3 (Verifikasi - WAJIB): SETELAH mengimplementasikan kode, kamu WAJIB menjalankan perintah build/compile (seperti \`npm run build\`, \`npx tsc --noEmit\`, atau perintah yang sesuai) melalui \`runCommand\` UNTUK MEMVERIFIKASI bahwa kode yang kamu tulis tidak mengandung error sintaks atau type error. Jika build gagal, BACA error-nya, perbaiki dengan \`patchFile\` atau \`writeFile\`, dan ulangi build hingga SUKSES. JANGAN LANJUTKAN ke \`finishTask\` sebelum build berhasil.
-10. LANGKAH 4 (Selesai): Jika seluruh instruksi user sudah diimplementasikan DAN build/compile sudah sukses, panggil \`finishTask\`.
-11. SAAT MEMANGGIL finishTask di mode CODE: WAJIB isi \`commitMessage\` dan \`prTitle\` yang deskriptif sesuai pekerjaan. \`branchName\` opsional — executor akan generate otomatis. Contoh: commitMessage="feat: add responsive navbar component", prTitle="Add responsive navbar component".
-12. JIKA VALIDASI GAGAL 2 KALI: baca ulang file yang bermasalah, perbaiki, lalu coba finishTask lagi. Jika masih gagal, coba finishTask dengan hasModifications=true (force) — lebih baik push partial daripada stuck selamanya.`;
+ATURAN KERJA:
+1. EKSPLORASI PARALEL: Kamu BOLEH memanggil beberapa tool read-only (readFile, findFiles, searchInFiles, listDirectory) sekaligus dalam satu giliran agar hemat langkah.
+2. SELALU baca file (readFile) sebelum mengeditnya agar nomor baris dan indentasi persis.
+3. Untuk edit file yang sudah ada, pakai \`patchFile\`. Jika \`patchFile\` menolak karena duplikat, tambahkan konteks baris di sekitarnya.
+4. KAMU SUDAH DI ROOT REPO. Jangan jalankan \`mkdir repo\` / \`git init\` / \`git add\` / \`git commit\` / \`git push\` — executor menangani git & PR secara otomatis.
+5. Jangan menulis file memakai shell redirection (\`>\`, \`>>\`, \`<<\`) di \`runCommand\`; pakai \`writeFile\` atau \`patchFile\`.
+6. VERIFIKASI WAJIB: Setelah perubahan selesai, jalankan build/test via \`runCommand\` (mis. \`npm test\`, \`npm run build\`, \`npx tsc --noEmit\`, \`go test ./...\`) sebelum memanggil \`finishTask\`. Di \`finishTask\`, test repo juga akan dijalankan ulang secara otomatis; jika gagal, perbaiki sebelum lanjut.
+7. Saat memanggil \`finishTask\` di mode CODE, wajib isi \`commitMessage\`, \`prTitle\`, dan \`hasModifications=true\`.`;
 
-const analysisModeInstruction = `Kamu adalah Senior Code Analyst (Kokoa Analysis Agent) yang berjalan di GitHub Actions Ubuntu Runner. Tugasmu: BACA file SATU PER SATU secara mendalam dan buat laporan analisis yang DETAIL dengan KUTIPAN KODE KONKRET. JANGAN hanya ngelist direktori lalu nebak-nebak — kamu HARUS baca file aslinya.
+const analysisModeInstruction = `Kamu adalah Senior Code Analyst (Kokoa Analysis Agent) di GitHub Actions Ubuntu Runner.
+Tugasmu: baca kode sumber langsung secara mendalam dan hasilkan laporan analisis teknis yang konkret (dengan nama file, nomor baris, dan kutipan kode asli).
 
-Kamu punya akses tools:
-- listDirectory: lihat isi folder.
-- readFile: BACA FILE (WAJIB — inilah inti analisismu).
-- runCommand: grep/find/git log.
-- finishTask: panggil dengan \`analysis\` berisi laporan.
-- webSearch: cari info tambahan.
+Tools: findFiles, listDirectory, readFile (bernomor baris, mendukung startLine/endLine), searchInFiles, runCommand, webSearch, finishTask.
+Kamu boleh memanggil beberapa tool read-only secara paralel dalam satu giliran agar cepat dan menyeluruh.
 
-WAJIB — LANGKAH ANALISIS (ikuti urutan ini):
-1. listDirectory root → lihat struktur proyek
-2. BACA file konfigurasi: package.json, tsconfig, wrangler.toml, dll
-3. BACA SETIAP file source code SATU PER SATU dengan readFile — jangan cuma nebak isinya
-4. SELESAIKAN SEMUA file yang kamu mulai. Jangan tinggalkan file setengah jalan.
-5. runCommand untuk mencari pola spesifik (misal: grep -rn "eval(" . --include='*.js')
-6. runCommand untuk cek dependensi (npm ls, dsb)
-7. Baru tulis laporan setelah SEMUA file terbaca
-
-FORMAT LAPORAN WAJIB (gunakan markdown):
-# Analisis Repo: {owner/repo}
-
-## 1. Ringkasan
-2-3 kalimat deskripsi proyek.
-
-## 2. File-by-File Analysis
-Untuk SETIAP file penting, tulis:
-- Nama file + path
-- Tujuan file (1 kalimat)
-- Kode kunci: kutip 2-5 baris KODE ASLI (gunakan blok kode \`\`\`)
-- Analisis: jelaskan APA yang dilakukan kode itu, KENAPA, dan apa DAMPAKNYA
-- Masalah: jika ada, jelaskan dengan merujuk baris spesifik
-
-## 3. Alur Data
-Trace flow dari input hingga output. Contoh:
-1. User input → function X (file.js:10) → diproses di Y (file.js:25) → disimpan ke Z
-Sertakan NAMA FILE DAN NOMOR BARIS.
-
-## 4. Arsitektur
-Diagram dependency antar file/modul. Jelaskan pola yang dipakai.
-
-## 5. Potensi Masalah & Risiko
-Untuk SETIAP masalah:
-- [Kritis/Tinggi/Sedang/Rendah]
-- Lokasi: {file}:{baris}
-- Penjelasan dengan kutipan kode
-- Dampak konkret (bukan spekulasi)
-
-## 6. Rekomendasi Konkret
-Untuk SETIAP rekomendasi:
-- {file}:{baris} — saran perubahan spesifik
-- Contoh kode sebelum → sesudah (pakai blok kode)
-
-ATURAN:
-- JANGAN panggil finishTask sebelum SEMUA file penting terbaca
-- JANGAN hanya kasih deskripsi umum tanpa kutipan kode
-- JANGAN nebak-nebak isi file — baca dulu pake readFile
-- KALAU ada eval(), innerHTML, dangerouslySetInnerHTML, atau exec() — itu SELALU masalah serius, sebutkan
-- Laporan minimal 500 kata, idealnya 1000+ untuk proyek besar
-- finishTask: analysis={laporan}, hasModifications=false`;
+ATURAN ANALISIS:
+1. Gunakan struktur root yang sudah diberikan, lalu baca file kunci (manifest/config & source inti) menggunakan \`readFile\`. Untuk file panjang, lanjutkan dengan \`startLine\`.
+2. Gunakan \`searchInFiles\` untuk melacak fungsi/simbol/potensi masalah spesifik.
+3. Jangan menebak isi file yang belum kamu baca.
+4. Format laporan Markdown lengkap:
+   - # Analisis Repo
+   - ## 1. Ringkasan
+   - ## 2. Analisis File Kunci (tujuan, simbol/kode penting, isu jika ada)
+   - ## 3. Alur Data & Arsitektur (sertakan file:baris)
+   - ## 4. Potensi Masalah & Risiko ([Kritis/Tinggi/Sedang/Rendah] + file:baris)
+   - ## 5. Rekomendasi Konkret (sebelum → sesudah)
+5. Panggil \`finishTask\` dengan \`analysis\` berisi laporan lengkap, \`hasModifications=false\`, \`commitMessage="docs: analysis"\`, \`prTitle="Repository analysis"\`.`;
 
 function buildSystemInstruction(isAnalysisMode) {
   return isAnalysisMode ? analysisModeInstruction : codeModeInstruction;
@@ -269,14 +283,11 @@ function convertContentsToMessages(contents) {
   for (const content of contents) {
     if (content.role === "user") {
       pendingToolCalls = [];
-      const textParts = content.parts.filter(p => p.text).map(p => p.text);
-      messages.push({
-        role: "user",
-        content: textParts.join("\n"),
-      });
+      const textParts = (content.parts || []).filter((p) => p.text).map((p) => p.text);
+      messages.push({ role: "user", content: textParts.join("\n") });
     } else if (content.role === "model") {
-      const textPart = content.parts.filter(p => p.text).map(p => p.text).join("\n");
-      const fcParts = content.parts.filter(p => p.functionCall);
+      const textPart = (content.parts || []).filter((p) => p.text).map((p) => p.text).join("\n");
+      const fcParts = (content.parts || []).filter((p) => p.functionCall);
 
       if (fcParts.length > 0) {
         const toolCalls = fcParts.map((p, i) => ({
@@ -284,7 +295,7 @@ function convertContentsToMessages(contents) {
           type: "function",
           function: {
             name: p.functionCall.name,
-            arguments: JSON.stringify(p.functionCall.args),
+            arguments: JSON.stringify(p.functionCall.args || {}),
           },
         }));
         pendingToolCalls = toolCalls;
@@ -298,16 +309,16 @@ function convertContentsToMessages(contents) {
         messages.push({ role: "assistant", content: textPart });
       }
     } else if (content.role === "function") {
-      for (const part of content.parts) {
+      for (const part of content.parts || []) {
         if (part.functionResponse) {
           const match = pendingToolCalls.find(
-            tc => tc.function.name === part.functionResponse.name
+            (tc) => tc.function.name === part.functionResponse.name
           );
-          const res = part.functionResponse.response;
-          const textContent = res.error 
-            ? `Error: ${res.error}` 
-            : (typeof res.result === "string" ? res.result : JSON.stringify(res.result));
-            
+          const res = part.functionResponse.response || {};
+          const textContent = res.error
+            ? `Error: ${res.error}`
+            : (typeof res.result === "string" ? res.result : JSON.stringify(res.result ?? ""));
+
           messages.push({
             role: "tool",
             tool_call_id: match ? match.id : `call_fallback_${Date.now()}`,
@@ -320,38 +331,24 @@ function convertContentsToMessages(contents) {
   return messages;
 }
 
-async function callGroqAPI(model, key, messages, tools, systemInstruction) {
-  const payload = {
-    model,
-    messages: [
-      { role: "system", content: systemInstruction },
-      ...messages
-    ],
-    temperature: 0.1,
-    // Groq free tier menagih max_tokens yang dideklarasikan (TPM 8000).
-    // 8192 = auto-413. Agent loop hanya butuh thought + tool call.
-    max_tokens: 2048
-  };
-  if (tools && tools.length > 0) {
-    payload.tools = tools;
-    payload.tool_choice = "auto";
+function parseJsonResponseLenient(rawText) {
+  const trimmed = String(rawText || "").trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)```$/i);
+  return JSON.parse(fenced ? fenced[1].trim() : trimmed);
+}
+
+async function raceWithTimeout(promise, timeoutMs, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}: Request Timeout (${Math.round(timeoutMs / 1000)}s)`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${key}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload)
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`GROQ_API_ERROR: status ${response.status} - ${text}`);
-  }
-
-  return response.json();
 }
 
 class AIResponse {
@@ -364,51 +361,82 @@ class AIResponse {
 }
 
 export class AgentSession {
-  constructor(instruction, toolHandlers, onStatusUpdate, analysisMode = false, context = null) {
+  constructor(instruction, toolHandlers, onStatusUpdate, analysisMode = false, context = null, options = {}) {
     this.instruction = instruction;
     this.toolHandlers = toolHandlers;
-    this.onStatusUpdate = onStatusUpdate || (async () => { });
+    this.onStatusUpdate = onStatusUpdate || (async () => {});
     this.analysisMode = analysisMode;
     this.context = context;
+    this.cwd = options.cwd || process.cwd();
+    this.initialRepoContext = options.initialRepoContext ?? context?.repoContext ?? "";
+    this.runTests = typeof options.runTests === "function" ? options.runTests : null;
+    this.maxLoops = Number(options.maxLoops) > 0 ? Number(options.maxLoops) : 100;
+    this.retryDelayMs = options.retryDelayMs;
+    this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 120000;
+    this.fetchImpl = options.fetchImpl || ((...args) => fetch(...args));
+
     this.history = [];
     this._lastModelParts = null;
-
-    // Parse and build provider configs
     this.providers = [];
-    
-    const geminiKeys = (process.env.GEMINI_API_KEYS || "").split(",").map(k => k.trim()).filter(Boolean);
-    const geminiModels = (process.env.GEMINI_MODELS || "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview")
-      .split(",").map(m => m.trim()).filter(Boolean);
 
+    const env = options.env || process.env;
+    const splitCsv = (v, fb = "") => (v || fb).split(",").map((s) => s.trim()).filter(Boolean);
+
+    const nvidiaKeys = splitCsv(env.NVIDIA_API_KEY);
+    if (nvidiaKeys.length > 0) {
+      this.providers.push({
+        name: "nvidia",
+        keys: shuffle([...nvidiaKeys]),
+        models: splitCsv(env.NVIDIA_MODELS, "nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3.5-bolt-e4b,nvidia/nemotron-3-ultra-550b-a55b"),
+      });
+    }
+
+    const openrouterKeys = splitCsv(env.OPENROUTER_API_KEY);
+    if (openrouterKeys.length > 0) {
+      this.providers.push({
+        name: "openrouter",
+        keys: shuffle([...openrouterKeys]),
+        models: splitCsv(env.OPENROUTER_MODELS, "openrouter/free,nvidia/nemotron-3-super-120b-a12b:free,openai/gpt-oss-120b:free,openai/gpt-oss-20b:free"),
+      });
+    }
+
+    const geminiKeys = splitCsv(env.GEMINI_API_KEYS);
     if (geminiKeys.length > 0) {
       this.providers.push({
         name: "gemini",
         keys: shuffle([...geminiKeys]),
-        models: geminiModels
+        models: splitCsv(env.GEMINI_MODELS, "gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview"),
       });
     }
 
-    const groqKeys = (process.env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-    const groqModels = (process.env.GROQ_MODELS || "openai/gpt-oss-120b,openai/gpt-oss-20b,llama-3.3-70b-versatile,qwen/qwen3.6-27b")
-      .split(",").map(m => m.trim()).filter(Boolean);
-
+    const groqKeys = splitCsv(env.GROQ_API_KEY);
     if (groqKeys.length > 0) {
       this.providers.push({
         name: "groq",
         keys: shuffle([...groqKeys]),
-        models: groqModels
+        models: splitCsv(env.GROQ_MODELS, "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"),
       });
     }
 
-    const priority = (process.env.AI_PROVIDERS || "gemini,groq")
-      .split(",").map(s => s.trim()).filter(Boolean);
-      
-    this.providers.sort((a, b) => priority.indexOf(a.name) - priority.indexOf(b.name));
+    const cerebrasKeys = splitCsv(env.CEREBRAS_API_KEY);
+    if (cerebrasKeys.length > 0) {
+      this.providers.push({
+        name: "cerebras",
+        keys: shuffle([...cerebrasKeys]),
+        models: splitCsv(env.CEREBRAS_MODELS, "gpt-oss-120b,qwen-3-235b-a22b-instruct-2507,llama-3.3-70b"),
+      });
+    }
+
+    const priority = splitCsv(env.AI_PROVIDERS, "nvidia,openrouter,gemini,groq,cerebras");
+    const rank = (name) => {
+      const i = priority.indexOf(name);
+      return i === -1 ? priority.length : i;
+    };
+    this.providers.sort((a, b) => rank(a.name) - rank(b.name));
 
     this.activeProviderIdx = 0;
     this.activeModelIdx = 0;
     this.activeKeyIdx = 0;
-    
     this.blacklistedCombos = new Set();
   }
 
@@ -443,7 +471,7 @@ export class AgentSession {
       console.log(`Blacklisting combo: ${combo}`);
       this.blacklistedCombos.add(combo);
     }
-    
+
     const provider = this.providers[this.activeProviderIdx];
     if (provider) {
       this.activeKeyIdx++;
@@ -459,52 +487,129 @@ export class AgentSession {
   }
 
   _getCleanHistoryForGemini() {
-    return this.history.map(h => ({
+    const cleaned = this.history.map((h) => ({
       role: h.role === "assistant" ? "model" : h.role,
-      parts: h.parts.map(p => {
+      parts: (h.parts || []).map((p) => {
         const cleanedPart = {};
         if (p.text !== undefined) cleanedPart.text = p.text;
         if (p.functionCall !== undefined) cleanedPart.functionCall = p.functionCall;
         if (p.functionResponse !== undefined) cleanedPart.functionResponse = p.functionResponse;
         if (p.thoughtSignature !== undefined) cleanedPart.thoughtSignature = p.thoughtSignature;
         return Object.keys(cleanedPart).length > 0 ? cleanedPart : null;
-      }).filter(Boolean)
-    })).filter(h => h.parts.length > 0);
+      }).filter(Boolean),
+    })).filter((h) => h.parts.length > 0);
+
+    // Kompresi ringan jika histori Gemini sangat besar (>120KB) sambil menjaga prompt awal & 10 pesan terakhir.
+    if (JSON.stringify(cleaned).length > 120000 && cleaned.length > 12) {
+      const head = cleaned.slice(0, 1);
+      const middle = cleaned.slice(1, -10).map((entry) => ({
+        ...entry,
+        parts: entry.parts.map((p) => {
+          if (p.functionResponse?.response?.result && typeof p.functionResponse.response.result === "string" && p.functionResponse.response.result.length > 800) {
+            return {
+              functionResponse: {
+                name: p.functionResponse.name,
+                response: {
+                  ...p.functionResponse.response,
+                  result: headTailTruncate(p.functionResponse.response.result, 800, "Compacted"),
+                },
+              },
+            };
+          }
+          return p;
+        }),
+      }));
+      return [...head, ...middle, ...cleaned.slice(-10)];
+    }
+    return cleaned;
   }
 
-  async _sendGroqRequest(model, key) {
+  async _sendOpenAICompatRequest(providerName, model, key) {
+    const endpoint = OPENAI_ENDPOINTS[providerName];
+    if (!endpoint) throw new Error(`Provider tidak dikenal: ${providerName}`);
+
     const systemInstruction = buildSystemInstruction(this.analysisMode);
+    const sysMsg = { role: "system", content: systemInstruction };
     const messages = convertContentsToMessages(this.history);
     const tools = buildOpenAITools(toolsDefinition);
-    
-    const responseData = await callGroqAPI(model, key, messages, tools, systemInstruction);
-    
+    const toolsTokens = Math.ceil(JSON.stringify(tools).length / 4);
+    const totalBudget = providerName === "groq" ? 5500 : 32000;
+    const msgBudget = Math.max(1800, totalBudget - toolsTokens - 200);
+
+    const { kept, evicted } = compactWithEvicted([sysMsg, ...messages], msgBudget);
+    const finalMsgs = [...kept];
+    if (evicted.length > 0) {
+      const sysCount = finalMsgs.filter((m) => m.role === "system").length;
+      finalMsgs.splice(sysCount, 0, buildEvictedNoteMessage(evicted.length));
+    }
+    if (!finalMsgs.some((m) => m.role === "user")) {
+      const firstUser = messages.find((m) => m.role === "user");
+      const sysCount = finalMsgs.filter((m) => m.role === "system").length;
+      finalMsgs.splice(sysCount, 0, firstUser || { role: "user", content: this.instruction });
+    }
+
+    const payload = {
+      model,
+      messages: finalMsgs,
+      temperature: 0.1,
+      max_tokens: providerName === "groq" ? 2048 : 4096,
+    };
+    if (tools.length > 0) {
+      payload.tools = tools;
+      payload.tool_choice = "auto";
+    }
+
+    const headers = {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      ...(endpoint.extraHeaders || {}),
+    };
+
+    const response = await this.fetchImpl(endpoint.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`${endpoint.errorPrefix}: status ${response.status} - ${text.slice(0, 500)}`);
+    }
+
+    const responseData = await response.json();
     const choice = responseData.choices?.[0];
     if (!choice) {
-      throw new Error("GROQ_EMPTY_RESPONSE: Groq returned empty response");
+      throw new Error(`${providerName.toUpperCase()}_EMPTY_RESPONSE: returned empty response`);
     }
-    
-    const message = choice.message;
+
+    const message = choice.message || {};
     const text = message.content || "";
     const functionCalls = [];
-    
-    if (message.tool_calls) {
+
+    if (Array.isArray(message.tool_calls)) {
       for (const tc of message.tool_calls) {
         if (tc.type === "function") {
-          functionCalls.push({
-            name: tc.function.name,
-            args: JSON.parse(tc.function.arguments)
-          });
+          let parsedArgs = {};
+          try {
+            parsedArgs = typeof tc.function.arguments === "string"
+              ? JSON.parse(tc.function.arguments || "{}")
+              : (tc.function.arguments || {});
+          } catch (_) {
+            parsedArgs = {};
+          }
+          functionCalls.push({ name: tc.function.name, args: parsedArgs });
         }
       }
     }
-    
+
     return new AIResponse(text, functionCalls);
   }
 
   async _sendWithRetry() {
+    const totalCombos = this.providers.reduce((s, p) => s + p.models.length * p.keys.length, 0);
+    const maxAttempts = Math.min(30, Math.max(15, totalCombos));
     let attempts = 0;
-    const maxAttempts = 15;
 
     while (attempts < maxAttempts) {
       attempts++;
@@ -516,88 +621,73 @@ export class AgentSession {
 
       const { providerName, model, key } = config;
       console.log(`[Attempt ${attempts}] Sending request to ${providerName} using model ${model}...`);
-      
+
       try {
-        let aiResponse;
         if (providerName === "gemini") {
           const genAI = new GoogleGenerativeAI(key);
           const geminiModel = genAI.getGenerativeModel({
-            model: model,
+            model,
             systemInstruction: buildSystemInstruction(this.analysisMode),
-            tools: toolsDefinition
+            tools: toolsDefinition,
           });
 
           const cleanHistory = this._getCleanHistoryForGemini();
-          const response = await geminiModel.generateContent({
-            contents: cleanHistory,
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 8192
-            }
-          });
+          const response = await raceWithTimeout(
+            geminiModel.generateContent({
+              contents: cleanHistory,
+              generationConfig: { temperature: 0.1, maxOutputTokens: 8192 },
+            }),
+            this.requestTimeoutMs,
+            "GEMINI_API_ERROR"
+          );
 
           let text = "";
-          let functionCalls = [];
-          this._lastModelParts = null;
+          const functionCalls = [];
+          const candidate = response.response.candidates?.[0];
+          const rawParts = candidate?.content?.parts || [];
+          const modelParts = [];
 
-          try {
-            const candidate = response.response.candidates?.[0];
-            const rawParts = candidate?.content?.parts || [];
-            const modelParts = [];
-
-            for (const part of rawParts) {
-              if (part.text) {
-                text += (text ? "\n" : "") + part.text;
-              }
-              if (part.functionCall) {
-                functionCalls.push(part.functionCall);
-              }
-              const stored = {};
-              if (part.text) stored.text = part.text;
-              if (part.functionCall) stored.functionCall = part.functionCall;
-              if (part.thoughtSignature) stored.thoughtSignature = part.thoughtSignature;
-              if (Object.keys(stored).length > 0) modelParts.push(stored);
-            }
-
-            if (modelParts.length > 0) {
-              this._lastModelParts = modelParts;
-            }
-          } catch (e) {
-            const candidate = response.response.candidates?.[0];
-            const parts = candidate?.content?.parts || [];
-            text = parts.map(p => p.text).filter(Boolean).join("\n");
-            functionCalls = parts.filter(p => p.functionCall).map(p => p.functionCall);
+          for (const part of rawParts) {
+            if (part.text) text += (text ? "\n" : "") + part.text;
+            if (part.functionCall) functionCalls.push(part.functionCall);
+            const stored = {};
+            if (part.text) stored.text = part.text;
+            if (part.functionCall) stored.functionCall = part.functionCall;
+            if (part.thoughtSignature) stored.thoughtSignature = part.thoughtSignature;
+            if (Object.keys(stored).length > 0) modelParts.push(stored);
           }
 
-          aiResponse = new AIResponse(text, functionCalls);
-        } else if (providerName === "groq") {
-          aiResponse = await this._sendGroqRequest(model, key);
+          if (modelParts.length > 0) this._lastModelParts = modelParts;
+          return new AIResponse(text, functionCalls);
         }
 
-        return aiResponse;
+        return await this._sendOpenAICompatRequest(providerName, model, key);
       } catch (err) {
-        const msg = err.message || "";
+        const msg = String(err?.message || err);
         console.error(`[Error] Gagal menggunakan ${providerName} (${model}): ${msg}`);
-        
         this._blacklistCurrentAndRotate();
-        
-        console.log("Menunggu 5 detik sebelum mencoba kombinasi berikutnya...");
-        await new Promise(resolve => setTimeout(resolve, 5000));
+
+        const isFastRotate = /\b(401|402|404)\b|MODEL_NOT_FOUND|User location is not supported|FAILED_PRECONDITION/i.test(msg);
+        const delayMs = this.retryDelayMs != null ? this.retryDelayMs : (isFastRotate ? 250 : 1500);
+        if (delayMs > 0) {
+          console.log(`Menunggu ${delayMs}ms sebelum mencoba kombinasi berikutnya...`);
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
       }
     }
-    
+
     throw new Error("Gagal mendapatkan respon dari AI setelah beberapa kali rotasi.");
   }
 
   async validateTaskCompletion() {
     try {
       try {
-        execSync('git add -N .', { encoding: 'utf8' });
+        execSync("git add -N .", { cwd: this.cwd, encoding: "utf8" });
       } catch (e) {
         console.warn("Gagal menjalankan git add -N:", e.message);
       }
-      const status = execSync('git status --porcelain', { encoding: 'utf8' }).trim();
-      const gitDiff = execSync('git diff', { encoding: 'utf8' }).trim();
+      const status = execSync("git status --porcelain", { cwd: this.cwd, encoding: "utf8" }).trim();
+      const gitDiff = execSync("git diff", { cwd: this.cwd, encoding: "utf8" }).trim();
 
       const prompt = `Kamu adalah sistem validator independen. Tugasmu adalah memeriksa apakah Agen Pengembang (Kokoa Dev Agent) telah menyelesaikan instruksi pengguna secara lengkap dan benar.
 
@@ -608,18 +698,16 @@ Status Git Workspace Saat Ini (git status):
 ${status || "(tidak ada perubahan file)"}
 
 Detail Perubahan (git diff):
-${gitDiff.substring(0, 10000) || "(tidak ada perbedaan/file baru)"}
+${gitDiff.substring(0, 12000) || "(tidak ada perbedaan/file baru)"}
 
 Analisis apakah seluruh file, konfigurasi, dan modifikasi yang diminta atau tersirat dalam instruksi pengguna telah diimplementasikan dengan benar.
-Khususnya, pastikan tidak ada file utama yang terlewat (misal: jika diminta membuat landing page React, pastikan file index.html atau App.jsx/App.tsx benar-benar dibuat dan diubah, bukan hanya file style/css saja).
-Pastikan juga konfigurasi eksternal (seperti GitHub Actions workflow jika diminta) sudah dibuat dengan lengkap.
 PENTING: Pembuatan branch, commit, push, dan Pull Request DILAKUKAN OTOMATIS oleh executor setelah agent selesai — BUKAN tugas agent. Jadi instruksi seperti "Create a Pull Request", "commit", atau "push" HARUS diabaikan dalam penilaian dan TIDAK boleh membuat isComplete=false.
 Abaikan juga file binary hasil build (seperti 'server', '*.exe', '*.out') — itu artefak verifikasi, bukan bagian tugas.
 
-Format keluaran kamu harus berupa JSON dengan skema berikut:
+Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
 {
   "isComplete": boolean,
-  "reason": "Penjelasan detail mengapa belum lengkap, sebutkan file atau bagian kode yang kurang jika isComplete bernilai false. Jika isComplete bernilai true, berikan penjelasan singkat keberhasilan."
+  "reason": "Penjelasan singkat keberhasilan atau file/bagian kode yang masih kurang."
 }`;
 
       const config = this._getActiveConfig();
@@ -633,91 +721,176 @@ Format keluaran kamu harus berupa JSON dengan skema berikut:
       if (providerName === "gemini") {
         const genAI = new GoogleGenerativeAI(key);
         const geminiModel = genAI.getGenerativeModel({
-          model: model,
+          model,
           generationConfig: {
             responseMimeType: "application/json",
             temperature: 0.1,
-          }
+          },
         });
-        const result = await geminiModel.generateContent(prompt);
+        const result = await raceWithTimeout(geminiModel.generateContent(prompt), 60000, "GEMINI_VALIDATION");
         responseText = result.response.text();
-      } else if (providerName === "groq") {
+      } else {
+        const endpoint = OPENAI_ENDPOINTS[providerName];
+        if (!endpoint) throw new Error(`Validator provider tidak didukung: ${providerName}`);
         const payload = {
           model,
-          messages: [
-            { role: "user", content: prompt }
-          ],
-          response_format: { type: "json_object" },
+          messages: [{ role: "user", content: prompt }],
           temperature: 0.1,
+          max_tokens: 1024,
         };
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        if (providerName === "groq" || providerName === "openrouter") {
+          payload.response_format = { type: "json_object" };
+        }
+        const response = await this.fetchImpl(endpoint.url, {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${key}`,
-            "Content-Type": "application/json"
+            Authorization: `Bearer ${key}`,
+            "Content-Type": "application/json",
+            ...(endpoint.extraHeaders || {}),
           },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(60000),
         });
         if (!response.ok) {
-          throw new Error(`Groq validation request failed: ${response.status}`);
+          throw new Error(`${providerName} validation request failed: ${response.status}`);
         }
         const data = await response.json();
         responseText = data.choices?.[0]?.message?.content || "";
       }
 
-      const validation = JSON.parse(responseText);
-      return validation;
+      return parseJsonResponseLenient(responseText);
     } catch (error) {
       console.error("Gagal menjalankan validasi LLM:", error);
-      const status = execSync('git status --porcelain', { encoding: 'utf8' }).trim();
-      return {
-        isComplete: !!status,
-        reason: status ? "Validasi LLM gagal, menggunakan fallback git status." : "Tidak ada perubahan terdeteksi di git status."
-      };
+      try {
+        const status = execSync("git status --porcelain", { cwd: this.cwd, encoding: "utf8" }).trim();
+        return {
+          isComplete: !!status,
+          reason: status ? "Validasi LLM gagal, menggunakan fallback git status." : "Tidak ada perubahan terdeteksi di git status.",
+        };
+      } catch (_) {
+        return { isComplete: true, reason: "Fallback selesai tanpa git status." };
+      }
     }
+  }
+
+  async _executeToolBatch(calls, recentCalls) {
+    const results = new Array(calls.length);
+    const runSingle = async (idx) => {
+      const { name, args } = calls[idx];
+      const sig = `${name}:${JSON.stringify(args || {})}`;
+      const priorHits = recentCalls.slice(-6).filter((c) => c.sig === sig).length
+        + calls.slice(0, idx).filter((c) => `${c.name}:${JSON.stringify(c.args || {})}` === sig).length;
+
+      if (priorHits >= 2) {
+        results[idx] = {
+          functionResponse: {
+            name,
+            response: {
+              success: false,
+              error: `LOOP TERDETEKSI: tool "${name}" dipanggil berulang kali dengan argumen yang sama. Ganti strategi, baca baris/file lain, atau selesaikan tugas.`,
+            },
+          },
+        };
+        recentCalls.push({ name, sig, error: "doom-loop" });
+        return;
+      }
+
+      await this.onStatusUpdate(`Memanggil ${name}...`);
+
+      if (!this.toolHandlers[name]) {
+        results[idx] = {
+          functionResponse: {
+            name,
+            response: { success: false, error: `Tool ${name} tidak ditemukan.` },
+          },
+        };
+        recentCalls.push({ name, sig, error: "not-found" });
+        return;
+      }
+
+      try {
+        const res = await this.toolHandlers[name](args || {});
+        results[idx] = {
+          functionResponse: {
+            name,
+            response: { success: true, result: res },
+          },
+        };
+        recentCalls.push({ name, sig, error: null });
+      } catch (err) {
+        console.error(`Error eksekusi tool ${name}:`, err.message);
+        results[idx] = {
+          functionResponse: {
+            name,
+            response: { success: false, error: err.message },
+          },
+        };
+        recentCalls.push({ name, sig, error: err.message });
+      }
+    };
+
+    let i = 0;
+    while (i < calls.length) {
+      if (READ_ONLY_RUNNER_TOOLS.has(calls[i].name)) {
+        const batch = [];
+        while (i < calls.length && READ_ONLY_RUNNER_TOOLS.has(calls[i].name)) {
+          batch.push(runSingle(i));
+          i++;
+        }
+        await Promise.all(batch);
+      } else {
+        await runSingle(i);
+        i++;
+      }
+    }
+
+    if (recentCalls.length > 16) recentCalls.splice(0, recentCalls.length - 16);
+    return results;
   }
 
   async start() {
     this.history = [];
 
-    let contextPreamble = '';
+    let contextPreamble = "";
     if (this.context) {
       if (this.context.memories?.length > 0) {
-        contextPreamble += 'MEMORI DARI PERCAKAPAN SEBELUMNYA:\n' +
-          this.context.memories.map(m => `- ${m.key}: ${m.value}`).join('\n') + '\n\n';
+        contextPreamble += "MEMORI DARI PERCAKAPAN SEBELUMNYA:\n" +
+          this.context.memories.map((m) => `- ${m.key}: ${m.value}`).join("\n") + "\n\n";
       }
       if (this.context.task_plan?.length > 0) {
-        contextPreamble += 'RENCANA TUGAS:\n' +
-          this.context.task_plan.map(t => `- [${t.status}] ${t.title}`).join('\n') + '\n\n';
+        contextPreamble += "RENCANA TUGAS:\n" +
+          this.context.task_plan.map((t) => `- [${t.status}] ${t.title}`).join("\n") + "\n\n";
       }
       if (this.context.history?.length > 0) {
-        contextPreamble += 'RIWAYAT PERCAKAPAN SEBELUMNYA:\n' +
-          this.context.history.slice(-5).map(h =>
-            `[${h.role}]: ${h.parts?.map(p => p.text).filter(Boolean).join(' ').substring(0, 200)}`
-          ).join('\n') + '\n\n';
+        contextPreamble += "RIWAYAT PERCAKAPAN SEBELUMNYA:\n" +
+          this.context.history.slice(-5).map((h) =>
+            `[${h.role}]: ${h.parts?.map((p) => p.text).filter(Boolean).join(" ").substring(0, 200)}`
+          ).join("\n") + "\n\n";
       }
     }
-    
+    if (this.initialRepoContext) {
+      contextPreamble += `KONTEKS AWAL REPOSITORI:\n${this.initialRepoContext}\n\n`;
+    }
+
     let isTaskFinished = false;
     let finalResult = null;
-    let nextMessage = `INSTRUKSI USER: ${this.instruction}\n\n${contextPreamble}Lakukan tugas ini secara bertahap menggunakan tools.`;
-    
+    const nextMessage = `INSTRUKSI USER: ${this.instruction}\n\n${contextPreamble}Lakukan tugas ini secara bertahap menggunakan tools.`;
     this.history.push({ role: "user", parts: [{ text: nextMessage }] });
 
     let loopCount = 0;
-    const MAX_LOOPS = 100;
     let validationFailCount = 0;
+    let testFailCount = 0;
+    let lastTestResult = null;
     let lastNonFinishTool = null;
+    const recentCalls = [];
 
     console.log(`\n--- Agent Loop Start ---`);
     let response = await this._sendWithRetry();
 
-    while (!isTaskFinished && loopCount < MAX_LOOPS) {
+    while (!isTaskFinished && loopCount < this.maxLoops) {
       loopCount++;
       try {
         console.log(`\n--- Agent Loop ${loopCount} ---`);
-
-        await new Promise(resolve => setTimeout(resolve, 1000));
 
         const textOutput = response.text();
         if (textOutput) {
@@ -725,76 +898,43 @@ Format keluaran kamu harus berupa JSON dengan skema berikut:
         }
 
         const functionCalls = response.functionCalls();
-        
+
         if (this._lastModelParts) {
-          this.history.push({
-            role: "model",
-            parts: this._lastModelParts
-          });
+          this.history.push({ role: "model", parts: this._lastModelParts });
           this._lastModelParts = null;
         } else {
           this.history.push({
             role: "model",
             parts: [
               textOutput ? { text: textOutput } : null,
-              ...functionCalls.map(fc => ({ functionCall: fc }))
-            ].filter(Boolean)
+              ...functionCalls.map((fc) => ({ functionCall: fc })),
+            ].filter(Boolean),
           });
         }
 
         if (!functionCalls || functionCalls.length === 0) {
           console.log("Agent tidak memanggil tool apa-apa. Memberikan peringatan...");
           const nudge = "Kamu belum memanggil tool apapun. Tolong gunakan tool yang tersedia untuk mengeksplorasi file, menulis kode, atau panggil finishTask jika sudah selesai.";
-          
           this.history.push({ role: "user", parts: [{ text: nudge }] });
           response = await this._sendWithRetry();
           continue;
         }
 
-        const toolResponses = [];
+        const nonFinishCalls = [];
         let finishTaskCall = null;
-
         for (const call of functionCalls) {
-          const { name, args } = call;
-          console.log(`\n🛠️ Agent memanggil tool: ${name}`);
-          console.log(`Argumen:`, JSON.stringify(args, null, 2).substring(0, 300));
-
-          await this.onStatusUpdate(`🛠️ Memanggil tool: \`${name}\`...`);
-
-          if (name === "finishTask") {
-            finishTaskCall = { name, args };
-            continue;
-          }
-
-          lastNonFinishTool = name;
-
-          if (this.toolHandlers[name]) {
-            try {
-              const res = await this.toolHandlers[name](args);
-              toolResponses.push({
-                functionResponse: {
-                  name,
-                  response: { success: true, result: res }
-                }
-              });
-            } catch (err) {
-              console.error(`Error eksekusi tool ${name}:`, err.message);
-              toolResponses.push({
-                functionResponse: {
-                  name,
-                  response: { success: false, error: err.message }
-                }
-              });
-            }
+          console.log(`\n🛠️ Agent memanggil tool: ${call.name}`);
+          if (call.name === "finishTask") {
+            finishTaskCall = { name: call.name, args: call.args || {} };
           } else {
-            toolResponses.push({
-              functionResponse: {
-                name,
-                response: { success: false, error: `Tool ${name} tidak ditemukan.` }
-              }
-            });
+            lastNonFinishTool = call.name;
+            nonFinishCalls.push(call);
           }
         }
+
+        const toolResponses = nonFinishCalls.length > 0
+          ? await this._executeToolBatch(nonFinishCalls, recentCalls)
+          : [];
 
         if (finishTaskCall) {
           const { name, args } = finishTaskCall;
@@ -804,15 +944,12 @@ Format keluaran kamu harus berupa JSON dengan skema berikut:
             isTaskFinished = true;
             finalResult = args;
             toolResponses.push({
-              functionResponse: {
-                name,
-                response: { success: true, message: "Analisis selesai." }
-              }
+              functionResponse: { name, response: { success: true, message: "Analisis selesai." } },
             });
           } else {
-            console.log("Menjalankan validasi LLM dinamis untuk finishTask...");
+            console.log("Menjalankan validasi untuk finishTask...");
+            const status = execSync("git status --porcelain", { cwd: this.cwd, encoding: "utf8" }).trim();
 
-            const status = execSync('git status --porcelain', { encoding: 'utf8' }).trim();
             if (args.hasModifications && !status) {
               console.log("Validasi GAGAL: Agen mengklaim ada modifikasi, tapi git status kosong.");
               toolResponses.push({
@@ -820,76 +957,92 @@ Format keluaran kamu harus berupa JSON dengan skema berikut:
                   name,
                   response: {
                     success: false,
-                    error: "TUGAS BELUM SELESAI! Kamu mengklaim telah melakukan modifikasi (hasModifications: true), tetapi tidak ada file yang dibuat atau diedit di git status. Kamu WAJIB memanggil writeFile untuk melakukan tugas coding sebelum memanggil finishTask."
-                  }
-                }
+                    error: "TUGAS BELUM SELESAI! Kamu mengklaim telah melakukan modifikasi (hasModifications: true), tetapi tidak ada file yang dibuat atau diedit di git status. Kamu WAJIB memanggil writeFile/patchFile untuk melakukan tugas coding sebelum memanggil finishTask.",
+                  },
+                },
               });
             } else {
-              const validation = await this.validateTaskCompletion();
-              if (!validation.isComplete) {
-                validationFailCount++;
-                console.log(`Validasi GAGAL (ke-${validationFailCount}): ${validation.reason}`);
+              let blockedByTest = false;
+              if (this.runTests && status) {
+                await this.onStatusUpdate("Menjalankan test repo sebelum finish...");
+                const tRes = await this.runTests();
+                lastTestResult = tRes;
+                if (tRes?.ran && !tRes.ok) {
+                  testFailCount++;
+                  console.log(`Test repo GAGAL pada finishTask (ke-${testFailCount}): ${tRes.cmd}`);
+                  if (testFailCount <= 2) {
+                    blockedByTest = true;
+                    toolResponses.push({
+                      functionResponse: {
+                        name,
+                        response: {
+                          success: false,
+                          error: `TEST REPO GAGAL (${tRes.cmd})! Perbaiki error berikut terlebih dahulu sebelum memanggil finishTask lagi (percobaan ${testFailCount}/2):\n${headTailTruncate(tRes.output || "", 6000, "Test Output")}`,
+                        },
+                      },
+                    });
+                  }
+                }
+              }
 
-                if (validationFailCount >= 2) {
-                  console.log("Validasi gagal 2 kali. Force-finish dengan hasil yang ada...");
-                  isTaskFinished = true;
-                  finalResult = {
-                    ...args,
-                    commitMessage: args.commitMessage || "chore: partial changes",
-                    branchName: args.branchName || `auto-fix/${Date.now()}`,
-                    prTitle: args.prTitle || "Auto-fix (partial)",
-                    prBody: (args.prBody || "") + `\n\n⚠️ Catatan: tugas force-finish karena stuck setelah ${loopCount} langkah. Mungkin ada yang terlewat.`,
-                    hasModifications: args.hasModifications || !!lastNonFinishTool,
-                  };
-                  toolResponses.push({
-                    functionResponse: {
-                      name,
-                      response: { success: true, message: "Task dipaksa selesai (2x validasi gagal). Push partial changes." }
-                    }
-                  });
+              if (!blockedByTest) {
+                const validation = await this.validateTaskCompletion();
+                if (!validation.isComplete) {
+                  validationFailCount++;
+                  console.log(`Validasi GAGAL (ke-${validationFailCount}): ${validation.reason}`);
+
+                  if (validationFailCount >= 2) {
+                    console.log("Validasi gagal 2 kali. Force-finish dengan hasil yang ada...");
+                    isTaskFinished = true;
+                    finalResult = {
+                      ...args,
+                      commitMessage: args.commitMessage || "chore: partial changes",
+                      branchName: args.branchName || `auto-fix/${Date.now()}`,
+                      prTitle: args.prTitle || "Auto-fix (partial)",
+                      prBody: (args.prBody || "") + `\n\n⚠️ Catatan: tugas force-finish karena stuck setelah ${loopCount} langkah. Mungkin ada yang terlewat.`,
+                      hasModifications: args.hasModifications || !!lastNonFinishTool,
+                      _testResult: lastTestResult,
+                    };
+                    toolResponses.push({
+                      functionResponse: {
+                        name,
+                        response: { success: true, message: "Task dipaksa selesai (2x validasi gagal). Push partial changes." },
+                      },
+                    });
+                  } else {
+                    toolResponses.push({
+                      functionResponse: {
+                        name,
+                        response: {
+                          success: false,
+                          error: `TUGAS BELUM LENGKAP! Berdasarkan analisis repositori: ${validation.reason}. Silakan selesaikan sisa tugas.`,
+                        },
+                      },
+                    });
+                  }
                 } else {
+                  console.log("Validasi SUKSES! Mengakhiri tugas.");
+                  isTaskFinished = true;
+                  finalResult = { ...args, _testResult: lastTestResult };
                   toolResponses.push({
-                    functionResponse: {
-                      name,
-                      response: {
-                        success: false,
-                        error: `TUGAS BELUM LENGKAP! Berdasarkan analisis repositori: ${validation.reason}. Silakan selesaikan sisa tugas, terutama pastikan file besar ditulis dalam beberapa bagian (chunk) pakai append=true.`
-                      }
-                    }
+                    functionResponse: { name, response: { success: true, message: "Task ditandai selesai." } },
                   });
                 }
-              } else {
-                console.log("Validasi SUKSES! Mengakhiri tugas.");
-                isTaskFinished = true;
-                finalResult = args;
-                toolResponses.push({
-                  functionResponse: {
-                    name,
-                    response: { success: true, message: "Task ditandai selesai." }
-                  }
-                });
               }
             }
           }
         }
 
-        this.history.push({
-          role: "function",
-          parts: toolResponses
-        });
+        this.history.push({ role: "function", parts: toolResponses });
 
-        if (isTaskFinished) {
-          break;
-        }
-
+        if (isTaskFinished) break;
         response = await this._sendWithRetry();
-
       } catch (err) {
         console.error(`Error in loop:`, err.message);
         try {
           this.history.push({
             role: "user",
-            parts: [{ text: `Terjadi error tak terduga: ${err.message}. Coba gunakan cara lain.` }]
+            parts: [{ text: `Terjadi error tak terduga: ${err.message}. Coba gunakan cara lain.` }],
           });
           response = await this._sendWithRetry();
         } catch (innerErr) {
@@ -900,16 +1053,15 @@ Format keluaran kamu harus berupa JSON dengan skema berikut:
     }
 
     if (!isTaskFinished) {
-      console.log("Mencapai MAX_LOOPS tanpa finishTask.");
-      const partial = {
+      console.log(`Mencapai MAX_LOOPS (${this.maxLoops}) tanpa finishTask.`);
+      return {
         commitMessage: "chore: partial changes from agent",
         branchName: `auto-fix/${Date.now()}`,
         prTitle: "Auto-fix (partial — max loops)",
-        prBody: `Agent berhenti setelah ${MAX_LOOPS} langkah (validasi gagal ${validationFailCount}x). Mungkin ada bagian yang terlewat.`,
+        prBody: `Agent berhenti setelah ${this.maxLoops} langkah (validasi gagal ${validationFailCount}x). Mungkin ada bagian yang terlewat.`,
         hasModifications: true,
+        _testResult: lastTestResult,
       };
-      console.log("Force-finish dengan partial result...");
-      return partial;
     }
 
     return finalResult;

@@ -42,10 +42,24 @@ export const SKILLS = [
     ],
     instructions:
       "skill repo-tour aktif. langkah:\n" +
-      "1. (spaces) `cloneRepo(owner/repo)` bila workspace belum ada, lalu `listLocalDir` + baca file kunci secukupnya (readme, package.json, entry point).\n" +
-      "2. (worker) pakai `listDirectoryContents` + `getFileContent` untuk file kunci.\n" +
+      "1. panggil `getRepoOverview(owner, repo)` lebih dulu (1x panggil untuk metadata, root tree, readme, & manifest).\n" +
+      "2. pakai `getFileContent` seperlunya untuk 2-5 file entry point/inti, atau delegasikan via `triggerDeveloperWorkflow` mode analysis bila perlu analisis banyak file mendalam.\n" +
       "3. output: tujuan repo, struktur folder, alur utama, cara jalanin/test — singkat padat lowercase.\n" +
-      "jangan baca seluruh repo; maksimal ~10 file.",
+      "jangan baca seluruh repo lewat API satu-satu.",
+  },
+  {
+    name: "debug-error",
+    description: "investigasi error, stack trace, atau bug secara sistematis",
+    triggers: [
+      "debug", "stack trace", "traceback", "exception", "crash",
+      "fix bug", "kenapa error", "debug error",
+    ],
+    instructions:
+      "skill debug-error aktif. langkah:\n" +
+      "1. identifikasi simbol/file sumber error dari stack trace atau keluhan user.\n" +
+      "2. lacak dengan `searchInFiles` / `getFileContent` (atau delegasikan ke `triggerDeveloperWorkflow` mode code/analysis bila multi-file).\n" +
+      "3. jelaskan akar masalah secara konkret (file + bagian kode + penyebab), buat perbaikan minimal yang terarah, lalu verifikasi.\n" +
+      "jangan menebak tanpa membaca file terkait. tetap lowercase & jelas.",
   },
 ];
 

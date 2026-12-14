@@ -10,7 +10,7 @@ vi.mock("../src/db/index.js", async () => {
 });
 
 import { buildProviderConfigs } from "../src/handlers/message.js";
-import { fetchCerebrasGenerate, fetchNvidiaGenerate } from "../src/services/openai-compat.js";
+import { fetchCerebrasGenerate, fetchNvidiaGenerate, fetchOpenRouterGenerate } from "../src/services/openai-compat.js";
 import { fetchGroqGenerate } from "../src/services/groq.js";
 import { fakeKV } from "./helpers.js";
 
@@ -90,5 +90,52 @@ describe("fetchNvidiaGenerate", () => {
   it("error HTTP diberi prefix NVIDIA_API_ERROR + status", async () => {
     fetchMock.mockResolvedValueOnce(new Response("rate limited", { status: 429 }));
     await expect(fetchNvidiaGenerate("m", "k", contents, { CHAT_HISTORY: fakeKV() }, "1")).rejects.toThrow("NVIDIA_API_ERROR: 429");
+  });
+
+  it("NVIDIA/OpenRouter menerima tool GitHub lengkap, temperature 0.5 untuk repo, dan budget > 10K token", async () => {
+    const longHistory = [
+      { role: "user", parts: [{ text: "tolong cek repo thirapi/kokoa-altare ini" }] },
+      { role: "model", parts: [{ text: "A".repeat(28000) }] },
+      { role: "user", parts: [{ text: "tolong review dan merge pr di repo thirapi/kokoa-altare" }] },
+    ];
+    await fetchNvidiaGenerate("nvidia/nemotron-3.5-super-vl-120b-a12b", "nvapi-k", longHistory, { CHAT_HISTORY: fakeKV() }, "1");
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const toolNames = body.tools.map((t) => t.function.name);
+    expect(toolNames).toContain("mergePullRequest");
+    expect(toolNames).toContain("deleteFile");
+    expect(toolNames).toContain("getRepoOverview");
+    expect(body.temperature).toBe(0.5);
+    expect(body.messages.some((m) => typeof m.content === "string" && m.content.includes("AAAA"))).toBe(true);
+
+    await fetchOpenRouterGenerate("openrouter/free", "or-k", longHistory, { CHAT_HISTORY: fakeKV() }, "1");
+    const orBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+    expect(orBody.tools.map((t) => t.function.name)).toContain("mergePullRequest");
+  });
+});
+
+describe("fetchGroqGenerate emergency compaction", () => {
+  it("menjaga minimal satu pesan user saat 413 fallback memotong ke tail [assistant, tool]", async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response("Payload too large (TPM)", { status: 413 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "oke beres" }, finish_reason: "stop" }],
+      }), { status: 200 }));
+
+    const toolTailContents = [
+      { role: "user", parts: [{ text: "cek repo thirapi/kokoa-altare" }] },
+      { role: "model", parts: [{ functionCall: { name: "getRepoOverview", args: { owner: "thirapi", repo: "kokoa-altare" } } }] },
+      { role: "function", parts: [{ functionResponse: { name: "getRepoOverview", response: { content: { ok: true } } } }] },
+    ];
+
+    const res = await fetchGroqGenerate(
+      "qwen/qwen3.8-27b",
+      "gk",
+      toolTailContents,
+      { CHAT_HISTORY: fakeKV(), GEMINI_SYSTEM_PERSONA: "kamu cocoa" },
+      "1"
+    );
+    expect(res.candidates[0].content.parts[0].text).toBe("oke beres");
+    const retryBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+    expect(retryBody.messages.some((m) => m.role === "user")).toBe(true);
   });
 });

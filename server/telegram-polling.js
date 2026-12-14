@@ -25,7 +25,7 @@ export function startTelegramPolling({
   kv,
   onUpdate,
   fetchImpl = fetch,
-  pollTimeoutSec = 25,
+  pollTimeoutSec = 20,
   retryBaseMs = 1000,
   log = console,
 } = {}) {
@@ -120,7 +120,8 @@ export function startTelegramPolling({
           }
         } catch (e) {
           if (stopped) break;
-          lastError = e?.message || String(e);
+          const cause = e?.cause?.code || e?.cause?.message;
+          lastError = cause ? `${e?.message || e} (${cause})` : (e?.message || String(e));
           const delay = Math.min(15000, retryBaseMs * Math.pow(2, attempt++));
           log.warn(`[polling] getUpdates error (${lastError}), ulangi ${delay}ms`);
           await abortableSleep(delay, stopController.signal);

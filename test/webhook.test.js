@@ -7,6 +7,7 @@ vi.mock("../src/handlers/message.js", () => ({
 }));
 vi.mock("../src/services/telegram.js", () => ({
   sendTelegramMessage: vi.fn(async () => [{ message_id: 1 }]),
+  editTelegramMessage: vi.fn(async () => {}),
   deleteTelegramMessage: vi.fn(), sendTelegramAction: vi.fn(),
 }));
 vi.mock("../src/db/index.js", () => ({
@@ -38,6 +39,27 @@ beforeEach(() => {
 });
 
 describe("handleWebhook", () => {
+  it("/cancel saat ada tugas aktif membatalkan run & menghapus pending", async () => {
+    const { registerActiveRun, hasActiveRun } = await import("../src/agent/active-runs.js");
+    const { sendTelegramMessage } = await import("../src/services/telegram.js");
+    const run = registerActiveRun("111");
+    await env.CHAT_HISTORY.put("pending:111", JSON.stringify({ text: "antri" }));
+    await handleWebhook(post(update("/cancel")), env, ctx);
+    await ctx.flush();
+    expect(run.signal.aborted).toBe(true);
+    expect(hasActiveRun("111")).toBe(false);
+    expect(await env.CHAT_HISTORY.get("pending:111")).toBeNull();
+    expect(sendTelegramMessage).toHaveBeenCalledWith(env.TELEGRAM_BOT_TOKEN, "111", expect.stringContaining("hentikan"));
+  });
+
+  it("/cancel saat tidak ada tugas aktif melepas lock dengan aman", async () => {
+    const { sendTelegramMessage } = await import("../src/services/telegram.js");
+    await handleWebhook(post(update("/cancel")), env, ctx);
+    await ctx.flush();
+    expect(db.releaseChatLock).toHaveBeenCalledWith(env, "111");
+    expect(sendTelegramMessage).toHaveBeenCalledWith(env.TELEGRAM_BOT_TOKEN, "111", expect.stringContaining("ga ada tugas"));
+  });
+
   it("/trace menampilkan jejak tugas terakhir", async () => {
     const { sendTelegramMessage } = await import("../src/services/telegram.js");
     await handleWebhook(post(update("/trace")), env, ctx);

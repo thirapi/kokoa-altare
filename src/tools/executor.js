@@ -53,6 +53,13 @@ export async function assertPullRequestMergeable(env, owner, repo, number) {
   if (pending.length) throw new Error(`merge ditunda: CI masih berjalan (${pending.map((c) => c.name).join(", ")}). coba lagi setelah selesai`);
 }
 
+// Mendekode konten file base64 dari GitHub Contents API secara aman.
+function decodeGitHubBase64(content) {
+  return new TextDecoder().decode(
+    Uint8Array.from(atob(String(content).replace(/\s/g, "")), (c) => c.charCodeAt(0))
+  );
+}
+
 // Repo tempat workflow kokoa-dev.yml berada (penerima repository_dispatch).
 export function dispatchRepo(env) {
   return env?.GHA_DISPATCH_REPO || "thirapi/kokoa-agent";
@@ -83,12 +90,46 @@ export async function executeTool(name, args, env, chatId) {
       const endpoint = `repos/${args.owner}/${args.repo}/contents/${args.path}${args.ref ? "?ref=" + args.ref : ""}`;
       const res = await callGitHubAPI(env, endpoint);
       if (res && res.type === "file" && res.encoding === "base64" && res.content) {
-        const decoded = new TextDecoder().decode(
-          Uint8Array.from(atob(res.content.replace(/\s/g, "")), (c) => c.charCodeAt(0))
-        );
-        return { ...res, content: decoded };
+        return { ...res, content: decodeGitHubBase64(res.content) };
       }
       return res;
+    }
+    case "getRepoOverview": {
+      const refQuery = args.ref ? `?ref=${encodeURIComponent(args.ref)}` : "";
+      const base = `repos/${args.owner}/${args.repo}`;
+      const [meta, rootList, readmeObj] = await Promise.all([
+        callGitHubAPI(env, base).catch((e) => ({ error: e.message })),
+        callGitHubAPI(env, `${base}/contents${refQuery}`).catch(() => []),
+        callGitHubAPI(env, `${base}/readme${refQuery}`).catch(() => null),
+      ]);
+      const rootEntries = Array.isArray(rootList)
+        ? rootList.slice(0, 60).map((item) => ({ name: item.name, type: item.type, size: item.size }))
+        : [];
+      const manifests = ["package.json", "go.mod", "pyproject.toml", "Cargo.toml", "composer.json"];
+      const foundManifest = rootEntries.find((e) => e.type === "file" && manifests.includes(e.name));
+      let manifest = null;
+      if (foundManifest) {
+        const mRes = await callGitHubAPI(env, `${base}/contents/${foundManifest.name}${refQuery}`).catch(() => null);
+        if (mRes?.encoding === "base64" && mRes.content) {
+          manifest = { name: foundManifest.name, content: decodeGitHubBase64(mRes.content).slice(0, 2500) };
+        }
+      }
+      let readme = null;
+      if (readmeObj?.encoding === "base64" && readmeObj.content) {
+        readme = decodeGitHubBase64(readmeObj.content).slice(0, 3500);
+      }
+      return {
+        full_name: meta?.full_name || `${args.owner}/${args.repo}`,
+        description: meta?.description || null,
+        default_branch: meta?.default_branch || null,
+        language: meta?.language || null,
+        topics: meta?.topics || [],
+        stargazers_count: meta?.stargazers_count ?? null,
+        open_issues_count: meta?.open_issues_count ?? null,
+        root_entries: rootEntries,
+        manifest,
+        readme,
+      };
     }
     case "createOrUpdateFile": {
       const endpoint = `repos/${args.owner}/${args.repo}/contents/${args.path}`;

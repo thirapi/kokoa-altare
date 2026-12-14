@@ -1,7 +1,7 @@
 import { githubTools, trelloTools } from "../tools/definitions.js";
 
 const READ_ONLY_TOOLS = new Set([
-  'listGitHubIssues', 'getPRDiff', 'getFileContent', 'listDirectoryContents', 'searchInFiles',
+  'listGitHubIssues', 'getPRDiff', 'getFileContent', 'getRepoOverview', 'listDirectoryContents', 'searchInFiles',
   'checkWorkflowStatus', 'webSearch', 'webFetch', 'imageSearch', 'songSearch', 'youtubeSearch', 'freeMusicSearch', 'youtubeMp3', 'inspectTelegramUser',
   'getTaskPlan', 'recall', 'recallAll', 'searchMemory',
   'getReminders', 'getTrelloBoard', 'getTrelloLists',

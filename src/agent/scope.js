@@ -35,7 +35,7 @@ const CONTINUE_SIGNALS = [
 
 // Tool yang hanya relevan untuk tugas repo/code. Disembunyikan saat mode umum.
 const REPO_TOOLS = new Set([
-  'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent',
+  'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent', 'getRepoOverview',
   'createOrUpdateFile', 'createBranch', 'createPullRequest', 'mergePullRequest',
   'addLabels', 'assignUser', 'createIssueComment', 'updateIssueState', 'updatePRState',
   'listDirectoryContents', 'deleteFile', 'searchInFiles',

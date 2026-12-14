@@ -13,19 +13,20 @@ export function providerTimeoutMs(env) {
   return Number.isFinite(n) && n >= 5000 ? n : PROVIDER_REQUEST_TIMEOUT_MS;
 }
 
-export async function buildOpenAIPayload(model, contents, env, chatId, { temperature = 0.7 } = {}) {
+export async function buildOpenAIPayload(model, contents, env, chatId, { temperature, totalBudget = 28000, dropNicheTools = false } = {}) {
   const latestText = extractLatestUserText(contents);
   const scope = detectScope(latestText, recentUserTexts(contents, 4));
+  const temp = temperature ?? (scope === "general" ? 0.7 : 0.5);
   const forcedSkill = await getForcedSkill(env, chatId).catch(() => null);
   const skillsBlock = buildSkillsBlock(latestText, forcedSkill);
   const systemMessage = await buildSystemMessage(env, chatId, scope, skillsBlock);
   const messages = convertContentsToMessages(contents);
   const userText = contents.filter((c) => c.role === "user").flatMap((c) => (c.parts || []).map((p) => p.text || "")).join(" ");
-  let tools = selectTools(userText, recentUserTexts(contents, 4));
+  let tools = selectTools(userText, recentUserTexts(contents, 4), { dropNicheTools });
   // Mode umum: sembunyikan tool repo/file agar model tidak nyasar ke repo aktif
   if (scope === "general") tools = tools.filter((tool) => !isRepoTool(tool.function.name));
-  const { kept } = fitMessagesForBudget(systemMessage, messages, tools);
-  return { model, messages: kept, tools: tools.length > 0 ? tools : undefined, temperature };
+  const { kept } = fitMessagesForBudget(systemMessage, messages, tools, totalBudget);
+  return { model, messages: kept, tools: tools.length > 0 ? tools : undefined, temperature: temp };
 }
 
 // POST JSON ke endpoint /chat/completions yang kompatibel OpenAI.

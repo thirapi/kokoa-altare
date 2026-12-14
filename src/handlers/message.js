@@ -6,8 +6,10 @@ import { prepareMediaPart } from "../services/media.js";
 import {
   sendTelegramAction,
   sendTelegramMessage,
+  editTelegramMessage,
   deleteTelegramMessage,
 } from "../services/telegram.js";
+import { registerActiveRun, RunCancelledError } from "../agent/active-runs.js";
 import { executeTool, dispatchRepo } from "../tools/executor.js";
 import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/harness.js";
 import { validateToolArgs, isReadOnlyTool } from "../agent/registry.js";
@@ -76,8 +78,16 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   // Taint: true setelah membaca konten web / konten berpola injeksi di loop ini.
   let tainted = false;
   const tracer = options.tracer || createTracer();
+  const signal = options.signal || null;
+  const assertNotCancelled = () => {
+    if (signal?.aborted) {
+      throw (signal.reason instanceof RunCancelledError ? signal.reason : new RunCancelledError());
+    }
+  };
+  const recentToolCalls = [];
   if (resume?.pendingTool) tracer.add("resume", resume.pendingTool.tool, { note: resume.grantedKey ? "disetujui" : "dibatalkan" });
   if (resume?.pendingTool && !resume.settledPending) {
+    assertNotCancelled();
     resume.settledPending = true;
     const { tool: pTool, args: pArgs, key: pKey } = resume.pendingTool;
     let pResult;
@@ -103,60 +113,11 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     });
   }
 
-  // Progress live dinonaktifkan (hasil dikirim via proxy/polling). Disimpan sebagai no-op
-  // agar pemanggil di bawah tidak perlu diubah.
-  async function sendProgress() {}
-
-  function truncateToolResult(result, maxChars = 15000) {
-    if (result === null || result === undefined) return result;
-    if (typeof result === 'string') {
-      if (result.length > maxChars) {
-        return result.slice(0, maxChars) + "\n\n... [Hasil dipotong karena terlalu panjang] ...";
-      }
-      return result;
+  async function sendProgress(msg) {
+    if (typeof options.onProgress === "function" && msg) {
+      await options.onProgress(msg).catch(() => {});
     }
-    if (typeof result === 'object') {
-      const cloned = { ...result };
-      let wasTruncated = false;
-      if (typeof cloned.content === 'string' && cloned.content.length > maxChars) {
-        cloned.content = cloned.content.slice(0, maxChars) + "\n\n... [Isi file dipotong karena terlalu panjang] ...";
-        wasTruncated = true;
-      }
-      if (typeof cloned.stdout === 'string' && cloned.stdout.length > maxChars) {
-        cloned.stdout = cloned.stdout.slice(0, maxChars) + "\n\n... [Stdout dipotong karena terlalu panjang] ...";
-        wasTruncated = true;
-      }
-      if (typeof cloned.stderr === 'string' && cloned.stderr.length > maxChars) {
-        cloned.stderr = cloned.stderr.slice(0, maxChars) + "\n\n... [Stderr dipotong karena terlalu panjang] ...";
-        wasTruncated = true;
-      }
-      if (wasTruncated) {
-        cloned.is_truncated = true;
-        return cloned;
-      }
-      try {
-        const serialized = JSON.stringify(cloned);
-        if (serialized.length > maxChars * 1.5) {
-          return {
-            warning: "Hasil tool terlalu panjang untuk ditampilkan sepenuhnya.",
-            content: serialized.slice(0, maxChars) + "\n\n... [Output JSON dipotong] ...",
-            is_truncated: true
-          };
-        }
-      } catch (_) {}
-      return cloned;
-    }
-    return result;
   }
-
-  // Tools that mutate state must NOT be cached (read-after-write must be fresh)
-  const WRITE_TOOLS = new Set([
-    'createOrUpdateFile', 'deleteFile', 'createGitHubIssue', 'createIssueComment',
-    'createPullRequest', 'mergePullRequest', 'updateIssueState', 'updatePRState',
-    'addLabels', 'assignUser', 'remember', 'forget', 'createTaskPlan',
-    'updateTaskStatus', 'clearTaskPlan', 'setReminder', 'deleteReminder',
-    'triggerDeveloperWorkflow',
-  ]);
 
   if (!startTime) startTime = Date.now();
 
@@ -174,6 +135,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   };
 
   while (iteration < maxIterations) {
+    assertNotCancelled();
     iteration++;
 
     if (Date.now() - startTime > maxTime) {
@@ -236,21 +198,32 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         const MAX_FAILURES_BEFORE_SKIP = 2;
 
         for (const key of shuffledKeys) {
+          assertNotCancelled();
           if (Date.now() - startTime > maxTime) break outerLoop;
 
           const keyShort = key.slice(-6);
           const tCall = Date.now();
+          let iterTimer;
+          let onAbort;
           try {
             const cleanContents = currentContents.map(c => {
               const { _selfReflection, ...rest } = c;
               return rest;
             });
             const fetchPromise = callAI(model, key, cleanContents, env, chatId);
-            const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error("TIMEOUT_TRIGGER: Request Timeout")), iterTimeout)
-            );
+            const timeoutPromise = new Promise((_, reject) => {
+              iterTimer = setTimeout(() => reject(new Error("TIMEOUT_TRIGGER: Request Timeout")), iterTimeout);
+            });
+            const races = [fetchPromise, timeoutPromise];
+            if (signal) {
+              races.push(new Promise((_, reject) => {
+                if (signal.aborted) return reject(new RunCancelledError());
+                onAbort = () => reject(new RunCancelledError());
+                signal.addEventListener("abort", onAbort, { once: true });
+              }));
+            }
 
-            response = await Promise.race([fetchPromise, timeoutPromise]);
+            response = await Promise.race(races);
             if (response) {
               providerUsed = name;
               const calls = (response.candidates?.[0]?.content?.parts || []).filter((p) => p.functionCall).map((p) => p.functionCall.name);
@@ -258,6 +231,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               break outerLoop;
             }
           } catch (rawErr) {
+            if (rawErr instanceof RunCancelledError || rawErr?.code === "RUN_CANCELLED") throw rawErr;
             // Nilai yang dilempar tidak selalu Error (mis. reject() tanpa argumen) —
             // normalisasi agar err.message selalu string (penyebab TypeError ".includes").
             const err = rawErr instanceof Error ? rawErr : new Error(String(rawErr ?? "unknown error"));
@@ -355,6 +329,9 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               blacklistedModels.add(model);
               break;
             }
+          } finally {
+            clearTimeout(iterTimer);
+            if (signal && onAbort) signal.removeEventListener("abort", onAbort);
           }
         }
       }
@@ -401,9 +378,27 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         }
       }
 
-      const results = await Promise.all(functionCalls.map(call => {
+      assertNotCancelled();
+      const callMeta = [];
+      const results = await Promise.all(functionCalls.map((call, idx) => {
         const { name, args } = call.functionCall;
         return (async () => {
+          assertNotCancelled();
+          const sig = `${name}:${JSON.stringify(args || {})}`;
+          const priorSigHits = recentToolCalls.slice(-6).filter((c) => c.sig === sig).length
+            + functionCalls.slice(0, idx).filter((c) => `${c.functionCall.name}:${JSON.stringify(c.functionCall.args || {})}` === sig).length;
+          const tailForName = recentToolCalls.slice(-2);
+          const sameErrorLoop = tailForName.length === 2
+            && tailForName.every((c) => c.name === name && c.errorSig && c.errorSig === tailForName[0].errorSig);
+          if (priorSigHits >= 2 || sameErrorLoop) {
+            console.warn(`[DoomLoop] Blocking repeated tool call: ${name}`);
+            tracer.add("blocked", name, { ok: false, note: "doom-loop", args: summarizeArgs(args) });
+            callMeta[idx] = { name, sig, errorSig: "doom-loop" };
+            return {
+              error: `LOOP TERDETEKSI: tool "${name}" dipanggil berulang kali dengan argumen/error yang sama. Hentikan pengulangan — ganti strategi, periksa path/argumen lain, delegasikan ke triggerDeveloperWorkflow, atau laporkan kendalanya ke user.`
+            };
+          }
+
           const validation = validateToolArgs(name, args || {});
           if (!validation.valid) {
             console.warn(`[Registry Validation Failed]: ${validation.error}`);
@@ -493,16 +488,17 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           }
           console.log(`Executing Tool: ${name}`, args);
           if (!isReadOnlyTool(name)) stateMutated = true;
-          await sendProgress(`Menjalankan ${name}...`);
+          await sendProgress(`langkah ${iteration}: menjalankan ${name}`);
           const tTool = Date.now();
           const res = await runHarnessToolCall(name, args, env, chatId, toolCache, { toolExecutor: execTool });
+          assertNotCancelled();
           tracer.add("tool", name, { ok: res.ok, ms: Date.now() - tTool, args: summarizeArgs(args), error: res.ok ? undefined : String(res.error).slice(0, 160) });
           if (res.ok && modifiesRepoFiles(name)) {
             filesModified = true;
           }
           if (!res.ok) {
             console.error(`Tool "${name}" gagal:`, res.error);
-            await sendProgress(`Gagal menjalankan ${name}: ${res.error}`);
+            await sendProgress(`gagal di ${name}, coba lanjut...`);
             if (
               (res.error.includes("403") ||
                res.error.includes("401") ||
@@ -513,12 +509,17 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                 "gagal akses karena masalah izin. coba cek token github kamu ya!",
               );
             }
+            callMeta[idx] = { name, sig, errorSig: String(res.error).slice(0, 120) };
             return { error: res.error };
           }
-          await sendProgress(`Selesai menjalankan ${name}.`);
+          callMeta[idx] = { name, sig, errorSig: null };
           return res.result;
         })();
       }));
+      for (const m of callMeta) {
+        if (m) recentToolCalls.push(m);
+      }
+      if (recentToolCalls.length > 12) recentToolCalls.splice(0, recentToolCalls.length - 12);
 
       const functionResponses = results.map((result, i) => {
         const toolName = functionCalls[i].functionCall.name;
@@ -670,6 +671,8 @@ export async function processMessage(message, env, options = {}) {
   const chatId = String(message.chat.id);
   let isProcessing = true;
   let shouldReleaseLock = true;
+  let wasCancelled = false;
+  const activeRun = registerActiveRun(chatId);
 
   let typingTimer = null;
   const sendTyping = async () => {
@@ -761,17 +764,41 @@ export async function processMessage(message, env, options = {}) {
     const startTime = Date.now();
 
     // Notifikasi proses: hanya muncul kalau kerjaannya lebih lama dari WORKER_PROGRESS_DELAY_MS,
-    // lalu dihapus sebelum jawaban akhir dikirim.
+    // diperbarui berkala (throttled), lalu dihapus sebelum jawaban akhir dikirim.
     let progressPromise = null;
+    let progressMsgId = null;
+    let progressStopped = false;
+    let lastProgressEdit = 0;
     const progressTimer = isSmallTalk(userPrompt) ? null : setTimeout(() => {
+      if (progressStopped) return;
       progressPromise = sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳")
-        .then((sent) => sent?.[0]?.message_id ?? null)
+        .then((sent) => {
+          progressMsgId = sent?.[0]?.message_id ?? null;
+          lastProgressEdit = Date.now();
+          return progressMsgId;
+        })
         .catch(() => null);
     }, WORKER_PROGRESS_DELAY_MS);
+    const onProgress = async (statusText) => {
+      if (progressStopped || !progressMsgId || !statusText || typeof editTelegramMessage !== "function") return;
+      const now = Date.now();
+      if (now - lastProgressEdit < 2000) return;
+      lastProgressEdit = now;
+      await Promise.resolve(
+        editTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          progressMsgId,
+          `⏳ ${markdownToRichHtml(String(statusText).slice(0, 200))}`
+        )
+      ).catch(() => {});
+    };
     const clearProgress = async () => {
+      progressStopped = true;
       clearTimeout(progressTimer);
-      const id = await progressPromise;
+      const id = progressMsgId ?? await progressPromise;
       progressPromise = null;
+      progressMsgId = null;
       if (id) await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, id).catch(() => {});
     };
 
@@ -784,13 +811,17 @@ export async function processMessage(message, env, options = {}) {
     try {
       result = await runAgentLoop(
         currentContents, env, chatId, userPrompt,
-        providerConfigs, history, startTime, { tracer, runtime: "altare" }
+        providerConfigs, history, startTime,
+        { tracer, runtime: "altare", signal: activeRun.signal, onProgress }
       );
       await clearProgress();
       await saveTrace(traceStatus(result));
     } catch (err) {
       await clearProgress();
-      await saveTrace(err instanceof ApprovalPending ? "approval" : "error");
+      const traceKind = err instanceof ApprovalPending
+        ? "approval"
+        : (err instanceof RunCancelledError || err?.code === "RUN_CANCELLED" ? "cancelled" : "error");
+      await saveTrace(traceKind);
       throw err;
     }
 
@@ -842,6 +873,11 @@ export async function processMessage(message, env, options = {}) {
       console.log(`[Approval] Loop paused for chat ${chatId}, approval ${err.approvalId}`);
       return;
     }
+    if (err instanceof RunCancelledError || err?.code === "RUN_CANCELLED") {
+      wasCancelled = true;
+      console.log(`[Cancel] Loop aborted cleanly for chat ${chatId}`);
+      return;
+    }
     console.error("processMessage Error:", err);
     await logError(env, chatId, "processMessage", err);
     const userMsg = err.message.startsWith("duh,") || err.message.startsWith("server") || err.message.startsWith("gagal")
@@ -853,12 +889,14 @@ export async function processMessage(message, env, options = {}) {
       userMsg,
     );
   } finally {
+    activeRun.cleanup();
     isProcessing = false;
     clearTimeout(typingTimer);
     console.log(`[MsgLock] finally block: shouldReleaseLock=${shouldReleaseLock} for chat ${chatId}`);
     if (shouldReleaseLock) {
-      console.log(`[MsgLock] Releasing D1 lock for chat: ${chatId}`);
+      console.log(`[MsgLock] Releasing SQLite lock for chat: ${chatId}`);
       await releaseChatLock(env, chatId);
+      if (wasCancelled) return;
       try {
         const pendingRaw = await env.CHAT_HISTORY.get(`pending:${chatId}`);
         if (pendingRaw) {

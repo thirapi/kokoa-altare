@@ -9,7 +9,7 @@ export async function callGitHubAPI(
   const headers = {
     Authorization: `Bearer ${env.GITHUB_PAT_TOKEN}`,
     Accept: "application/vnd.github.v3+json",
-    "User-Agent": "Cloudflare-Worker-GitHub-Agent",
+    "User-Agent": "Kokoa-Altare-Bot",
     ...extraHeaders,
   };
   const controller = new AbortController();

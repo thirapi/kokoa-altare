@@ -11,6 +11,7 @@ vi.mock("../src/services/search.js", () => ({
 }));
 vi.mock("../src/services/telegram.js", () => ({
   sendTelegramMessage: vi.fn(async () => [{ message_id: 99 }]), sendTelegramAction: vi.fn(async () => {}),
+  editTelegramMessage: vi.fn(async () => {}),
   deleteTelegramMessage: vi.fn(async () => {}), sendTelegramPhoto: vi.fn(), sendTelegramAudio: vi.fn(),
   getTelegramUserInfo: vi.fn(),
 }));
@@ -28,6 +29,7 @@ vi.mock("../src/db/index.js", async () => {
 });
 
 import { processMessage } from "../src/handlers/message.js";
+import { cancelActiveRun } from "../src/agent/active-runs.js";
 import { fetchGeminiGenerate } from "../src/services/gemini.js";
 import { callGitHubAPI } from "../src/services/github.js";
 import { sendTelegramMessage } from "../src/services/telegram.js";
@@ -99,6 +101,28 @@ describe("processMessage di Altare", () => {
     await processMessage(msg("cariin berita terbaru soal hiroshima dong"), env);
     expect(sentTexts().some((t) => /kelamaan/.test(t))).toBe(true);
     expect(db.releaseChatLock).toHaveBeenCalledWith(env, "5");
+  });
+
+  it("doom-loop detector memblokir pengulangan tool error yang sama pada percobaan ke-3", async () => {
+    callGitHubAPI.mockRejectedValue(new Error("404 Not Found"));
+    fetchGeminiGenerate
+      .mockResolvedValueOnce(call("getFileContent", { owner: "o", repo: "r", path: "missing.js" }))
+      .mockResolvedValueOnce(call("getFileContent", { owner: "o", repo: "r", path: "missing.js" }))
+      .mockResolvedValueOnce(call("getFileContent", { owner: "o", repo: "r", path: "missing.js" }))
+      .mockResolvedValueOnce(text("filenya memang ga ada"));
+    await processMessage(msg("baca file missing.js di repo o/r"), env);
+    expect(callGitHubAPI).toHaveBeenCalledTimes(2);
+    expect(sentTexts().some((t) => t.includes("ga ada"))).toBe(true);
+  });
+
+  it("/cancel menghentikan proses yang sedang berjalan tanpa pesan error", async () => {
+    fetchGeminiGenerate.mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(text("terlambat")), 150)));
+    const p = processMessage(msg("cariin berita terbaru soal hiroshima dong"), env);
+    setTimeout(() => cancelActiveRun("5"), 20);
+    await p;
+    expect(sentTexts().some((t) => /yah eror/.test(t))).toBe(false);
+    expect(db.releaseChatLock).toHaveBeenCalledWith(env, "5");
+    expect(db.saveTaskTrace.mock.calls[0][1].status).toBe("cancelled");
   });
 });
 
