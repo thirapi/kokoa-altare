@@ -79,4 +79,17 @@ describe("GitHub Actions tools", () => {
     await executeTool("triggerDeveloperWorkflow", { target_repo: "a/b", instruction: "revisi", branch: "fix/pr7", pr_number: 7 }, {}, "9");
     expect(callGitHubAPI.mock.calls[0][3].client_payload).toMatchObject({ branch: "fix/pr7", pr_number: "7" });
   });
+
+  it("sendAudio menolak URL halaman YouTube (watchUrl) tanpa memanggil fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const res1 = await executeTool("sendAudio", { audioUrl: "https://www.youtube.com/watch?v=b0ZBBjViV8Y" }, { TELEGRAM_BOT_TOKEN: "dummy" }, "1");
+      const res2 = await executeTool("sendAudio", { audioUrl: "https://youtu.be/b0ZBBjViV8Y" }, { TELEGRAM_BOT_TOKEN: "dummy" }, "1");
+      expect(res1.error).toMatch(/watchUrl|YouTube/i);
+      expect(res2.error).toMatch(/watchUrl|YouTube/i);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

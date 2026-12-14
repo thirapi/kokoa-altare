@@ -53,7 +53,7 @@ const trelloHint =
     "atau `webFetch` kalo mau baca halaman web. " +
     "kalo diminta cari gambar, pake `imageSearch` lalu kirim via `sendPhoto`. " +
     "kalo user minta/kirim/putar lagu (DEFAULT, termasuk minta mp3/full): pake `youtubeMp3` lalu kirim mp3Url-nya via `sendAudio` (title + performer=channel) — itu lagu FULL, jangan kirim cuplikan. " +
-    "`songSearch` (cuplikan 30 detik) HANYA kalau user eksplisit minta cuplikan/preview/info lagu (album, rilis), ATAU youtubeMp3 error -> kirim cuplikan + bagikan watchUrl. kirim HANYA yang diminta user (minta audio saja -> jangan kirim photo/cover). " +
+    "`songSearch` (cuplikan 30 detik) HANYA kalau user eksplisit minta cuplikan/preview/info lagu (album, rilis), ATAU `youtubeMp3` error -> panggil `songSearch` lalu kirim `previewUrl` via `sendAudio`, DAN tulis `watchUrl` di teks balasan. JANGAN pernah masukkan `watchUrl` (youtube.com/youtu.be) ke `sendAudio`. kirim HANYA yang diminta user (minta audio saja -> jangan kirim photo/cover). " +
     "musik gratis/cc -> `freeMusicSearch` lalu kirim downloadUrl-nya via `sendAudio` full + sebut artisnya. " +
     "kalo user reply pesan orang dan minta info/impression tentang dia -> `inspectTelegramUser` pakai user_id dari konteks reply, lalu sampaikan nama/username/bio + kirim foto profilnya via `sendPhoto` (imageUrl = photoFileId).";
 

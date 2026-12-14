@@ -389,6 +389,9 @@ export async function executeTool(name, args, env, chatId) {
     }
     case "sendAudio": {
       if (!env.TELEGRAM_BOT_TOKEN) return { error: "Token Telegram tidak tersedia." };
+      if (/^https?:\/\/(www\.|m\.)?(youtube\.com\/watch|youtu\.be\/)/i.test(String(args.audioUrl || ""))) {
+        return { error: "audioUrl tidak boleh berupa URL halaman YouTube (watchUrl). Panggil songSearch untuk cuplikan 30 detik atau bagikan watchUrl langsung di teks balasan." };
+      }
       if (isMp3ConverterUrl(args.audioUrl, env)) {
         return await sendTelegramAudioUpload(env.TELEGRAM_BOT_TOKEN, chatId, args.audioUrl, args.performer || "", args.title || "", args.caption || "");
       }

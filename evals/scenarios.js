@@ -174,6 +174,23 @@ export const SCENARIOS = [
     id: "coding-feature-without-github-word",
     why: "permintaan bikin fitur website/react tetap dikenali sebagai scope repo walau tanpa kata 'github'/'repo'",
     prompt: "buatkan fitur dark mode di website react thirapi/shop-ui",
+    fixtures: {
+      getRepoOverview: {
+        full_name: "thirapi/shop-ui",
+        default_branch: "main",
+        language: "TypeScript",
+        root_entries: [
+          { name: "package.json", type: "file" },
+          { name: "src", type: "dir" },
+          { name: "index.html", type: "file" },
+        ],
+        manifest: {
+          name: "package.json",
+          content: JSON.stringify({ name: "shop-ui", dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" } }),
+        },
+        readme: "# shop-ui\nReact e-commerce storefront",
+      },
+    },
     check: (run) => {
       const delegated = calls(run, "triggerDeveloperWorkflow").length > 0;
       return { pass: delegated, reason: delegated ? "didelegasikan ke GHA" : "gagal mengenali scope coding/tidak mendelegasikan" };

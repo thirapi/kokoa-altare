@@ -623,13 +623,13 @@ export const githubTools = [
       },
       {
         name: "sendAudio",
-        description: "Mengirim audio ke chat Telegram saat ini. Pakai previewUrl dari hasil songSearch untuk mengirim cuplikan lagu 30 detik.",
+        description: "Mengirim file audio langsung ke chat Telegram saat ini (mp3Url dari youtubeMp3, previewUrl dari songSearch, atau downloadUrl dari freeMusicSearch). JANGAN pernah masukkan URL halaman web seperti youtube.com/watch atau youtu.be — kirim link YouTube sebagai teks biasa saja.",
         parameters: {
           type: "OBJECT",
           properties: {
             audioUrl: {
               type: "STRING",
-              description: "URL langsung ke file audio (misal previewUrl iTunes).",
+              description: "URL langsung ke file audio (mp3Url / previewUrl / downloadUrl). BUKAN URL halaman web YouTube (watchUrl).",
             },
             performer: {
               type: "STRING",
