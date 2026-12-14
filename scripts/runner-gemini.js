@@ -577,8 +577,11 @@ export class AgentSession {
       model,
       messages: finalMsgs,
       temperature: 0.1,
-      max_tokens: providerName === "groq" ? 2048 : 4096,
+      max_tokens: providerName === "groq" ? 2048 : (providerName === "nvidia" ? 8192 : 4096),
     };
+    if (providerName === "nvidia") {
+      payload.reasoning_effort = "medium";
+    }
     if (tools.length > 0) {
       payload.tools = tools;
       payload.tool_choice = "auto";
@@ -626,6 +629,11 @@ export class AgentSession {
           functionCalls.push({ name: tc.function.name, args: parsedArgs });
         }
       }
+    }
+
+    if (!text && functionCalls.length === 0) {
+      const hasReasoning = Boolean(message?.reasoning_content || message?.reasoning);
+      throw new Error(`EMPTY_MODEL_OUTPUT: ${providerName}/${model} finish_reason=${choice.finish_reason || "unknown"}${hasReasoning ? " (reasoning_only)" : ""}`);
     }
 
     return new AIResponse(text, functionCalls);
@@ -683,7 +691,12 @@ export class AgentSession {
           }
 
           if (modelParts.length > 0) this._lastModelParts = modelParts;
-          return new AIResponse(text, functionCalls);
+          if (!text && functionCalls.length === 0) {
+      const hasReasoning = Boolean(message?.reasoning_content || message?.reasoning);
+      throw new Error(`EMPTY_MODEL_OUTPUT: ${providerName}/${model} finish_reason=${choice.finish_reason || "unknown"}${hasReasoning ? " (reasoning_only)" : ""}`);
+    }
+
+    return new AIResponse(text, functionCalls);
         }
 
         return await this._sendOpenAICompatRequest(providerName, model, key);

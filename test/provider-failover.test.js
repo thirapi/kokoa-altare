@@ -89,4 +89,19 @@ describe("failover provider", () => {
     expect([...env.CHAT_HISTORY.store.keys()].filter((k) => k.startsWith("cooldown:"))).toEqual([]);
     expect(env.CHAT_HISTORY.store.has("slow_model:groq:openai/gpt-oss-20b")).toBe(true);
   });
+
+  it("EMPTY_MODEL_OUTPUT -> skip model tanpa cooldown key, langsung coba model berikutnya", async () => {
+    const env = baseEnv();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const callAI = vi.fn(async (model) => {
+      if (model === "nemotron-thinking") {
+        throw new Error("EMPTY_MODEL_OUTPUT: finish_reason=length (reasoning_only)");
+      }
+      return text("jawaban lengkap");
+    });
+    const res = await run(env, [{ name: "nvidia", keys: ["nv-only"], models: ["nemotron-thinking", "nemotron-ok"], callAI }]);
+    expect(res.finalText).toBe("jawaban lengkap");
+    expect(callAI.mock.calls.map((c) => c[0])).toEqual(["nemotron-thinking", "nemotron-ok"]);
+    expect([...env.CHAT_HISTORY.store.keys()].filter((k) => k.startsWith("cooldown:"))).toEqual([]);
+  });
 });

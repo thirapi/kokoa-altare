@@ -69,8 +69,12 @@ export async function fetchOpenRouterGenerate(model, key, contents, env, chatId)
 // ---- NVIDIA NIM (Nemotron dkk, https://integrate.api.nvidia.com/v1) ----
 export async function fetchNvidiaGenerate(model, key, contents, env, chatId) {
   const payload = await buildOpenAIPayload(model, contents, env, chatId);
+  const scope = detectScope(extractLatestUserText(contents), recentUserTexts(contents, 4));
+  const nvidiaPayload = scope === "general"
+    ? { ...payload, max_tokens: 4096, chat_template_kwargs: { enable_thinking: false } }
+    : { ...payload, max_tokens: 8192, reasoning_effort: "low" };
   const data = await postChatCompletions("https://integrate.api.nvidia.com/v1/chat/completions",
-    { Authorization: `Bearer ${key}` }, { ...payload, max_tokens: 4096 }, "NVIDIA_API_ERROR", providerTimeoutMs(env));
+    { Authorization: `Bearer ${key}` }, nvidiaPayload, "NVIDIA_API_ERROR", providerTimeoutMs(env));
   return convertGroqResponse(data);
 }
 

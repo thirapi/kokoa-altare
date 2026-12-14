@@ -428,6 +428,11 @@ export function convertGroqResponse(groqData) {
     }
   }
 
+  if (parts.length === 0) {
+    const hasReasoning = Boolean(message?.reasoning_content || message?.reasoning);
+    throw new Error(`EMPTY_MODEL_OUTPUT: finish_reason=${choice.finish_reason || "unknown"}${hasReasoning ? " (reasoning_only)" : ""}`);
+  }
+
   return {
     candidates: [
       {

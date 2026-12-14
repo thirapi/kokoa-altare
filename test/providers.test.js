@@ -11,7 +11,7 @@ vi.mock("../src/db/index.js", async () => {
 
 import { buildProviderConfigs } from "../src/handlers/message.js";
 import { fetchCerebrasGenerate, fetchNvidiaGenerate, fetchOpenRouterGenerate } from "../src/services/openai-compat.js";
-import { fetchGroqGenerate } from "../src/services/groq.js";
+import { fetchGroqGenerate, convertGroqResponse } from "../src/services/groq.js";
 import { fakeKV } from "./helpers.js";
 
 const contents = [{ role: "user", parts: [{ text: "cariin berita terbaru soal hiroshima" }] }];
@@ -84,6 +84,7 @@ describe("fetchNvidiaGenerate", () => {
     const body = JSON.parse(init.body);
     expect(body.model).toBe("nvidia/nemotron-3.5-lightning-30b-a3b");
     expect(body.max_tokens).toBe(4096);
+    expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
     expect(res.candidates[0].content.parts[0]).toEqual({ functionCall: { name: "webSearch", args: { query: "hiroshima" } } });
   });
 
@@ -106,6 +107,8 @@ describe("fetchNvidiaGenerate", () => {
     expect(toolNames).toContain("getRepoOverview");
     expect(toolNames).toContain("createBranch");
     expect(body.temperature).toBe(0.5);
+    expect(body.max_tokens).toBe(8192);
+    expect(body.reasoning_effort).toBe("low");
     expect(body.messages.some((m) => typeof m.content === "string" && m.content.includes("AAAA"))).toBe(true);
 
     await fetchOpenRouterGenerate("openrouter/free", "or-k", longHistory, { CHAT_HISTORY: fakeKV() }, "1");
@@ -128,15 +131,15 @@ describe("fetchGroqGenerate emergency compaction", () => {
       { role: "function", parts: [{ functionResponse: { name: "getRepoOverview", response: { content: { ok: true } } } }] },
     ];
 
-    const res = await fetchGroqGenerate(
-      "qwen/qwen3.8-27b",
-      "gk",
-      toolTailContents,
-      { CHAT_HISTORY: fakeKV(), GEMINI_SYSTEM_PERSONA: "kamu cocoa" },
-      "1"
-    );
+    const res = await fetchGroqGenerate("qwen/qwen3.8-27b", "gk", toolTailContents, { CHAT_HISTORY: fakeKV(), GEMINI_SYSTEM_PERSONA: "kamu cocoa" }, "1");
     expect(res.candidates[0].content.parts[0].text).toBe("oke beres");
     const retryBody = JSON.parse(fetchMock.mock.calls[1][1].body);
     expect(retryBody.messages.some((m) => m.role === "user")).toBe(true);
+  });
+
+  it("convertGroqResponse melempar EMPTY_MODEL_OUTPUT jika content null & hanya reasoning_content", () => {
+    expect(() => convertGroqResponse({
+      choices: [{ finish_reason: "length", message: { role: "assistant", content: null, reasoning_content: "berpikir..." } }],
+    })).toThrow(/EMPTY_MODEL_OUTPUT.*reasoning_only/);
   });
 });

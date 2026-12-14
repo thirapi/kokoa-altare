@@ -61,6 +61,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   let escalationTriggered = false;
   const toolCache = new Map();
   let selfReflectionRun = false;
+  let emptyOutputRetries = 0;
   let filesModified = false;
   const agentMode = await resolveAgentMode(env, chatId).catch(() => 'build');
   // Scope pesan terakhir: 'general' = permintaan umum (bukan kode/repo).
@@ -325,7 +326,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               continue;
             }
 
-            if (errMsg.includes("GEMINI_MODEL_NOT_FOUND") || errMsg.includes("GROQ_MODEL_NOT_FOUND") || errMsg.includes("404")) {
+            if (errMsg.includes("GEMINI_MODEL_NOT_FOUND") || errMsg.includes("GROQ_MODEL_NOT_FOUND") || errMsg.includes("EMPTY_MODEL_OUTPUT") || errMsg.includes("404")) {
               blacklistedModels.add(model);
               break;
             }
@@ -580,7 +581,18 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
       break;
     }
 
-    if (functionCalls.length === 0) break;
+    if (functionCalls.length === 0) {
+      if (!dynamicTextPart && emptyOutputRetries < 1) {
+        emptyOutputRetries++;
+        currentContents.push({
+          role: "user",
+          parts: [{ text: "Respons tadi kosong tanpa teks maupun tool call. Langsung berikan jawaban akhir yang jelas dan ringkas untuk user." }],
+          _selfReflection: true,
+        });
+        continue;
+      }
+      break;
+    }
   }
 
   // Buang pesan self-reflection internal ("cek sintaks/tsc...") agar tidak
