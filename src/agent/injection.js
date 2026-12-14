@@ -8,7 +8,7 @@
 export const UNTRUSTED_TOOLS = new Set([
   "webFetch", "webSearch", "imageSearch", "songSearch", "youtubeSearch", "freeMusicSearch", "youtubeMp3",
   "getPRDiff", "listGitHubIssues", "getFileContent", "readLocalFile", "grepLocalFiles", "searchInFiles",
-  "inspectTelegramUser", "getTrelloBoard",
+  "inspectTelegramUser", "getTrelloBoard", "delegateSubagents",
 ]);
 
 // Sumber yang SELALU menaint (internet terbuka).
@@ -48,6 +48,7 @@ export function wrapUntrusted(name, result) {
 // Apakah hasil tool ini menaint sesi (memicu izin wajib untuk tool tulis berikutnya)?
 export function taintsSession(name, result) {
   if (ALWAYS_TAINTING.has(name)) return true;
+  if (name === "delegateSubagents") return Boolean(result?.tainted) || looksLikeInjection(result);
   return UNTRUSTED_TOOLS.has(name) && looksLikeInjection(result);
 }
 

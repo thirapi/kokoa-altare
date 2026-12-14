@@ -43,7 +43,7 @@ export const SKILLS = [
     instructions:
       "skill repo-tour aktif. langkah:\n" +
       "1. panggil `getRepoOverview(owner, repo)` lebih dulu (1x panggil untuk metadata, root tree, readme, & manifest).\n" +
-      "2. pakai `getFileContent` seperlunya untuk 2-5 file entry point/inti, atau delegasikan via `triggerDeveloperWorkflow` mode analysis bila perlu analisis banyak file mendalam.\n" +
+      "2. pakai `getFileContent` seperlunya untuk 2-5 file entry point/inti, atau jalankan `delegateSubagents` (`explorer`) secara paralel bila butuh menelusuri beberapa folder/area sekaligus (atau `triggerDeveloperWorkflow` mode analysis untuk analisis menyeluruh).\n" +
       "3. output: tujuan repo, struktur folder, alur utama, cara jalanin/test — singkat padat lowercase.\n" +
       "jangan baca seluruh repo lewat API satu-satu.",
   },
@@ -85,7 +85,7 @@ export const SKILLS = [
     ],
     instructions:
       "skill deep-research aktif. langkah:\n" +
-      "1. pecah topik jadi 2-3 query `webSearch` yang spesifik.\n" +
+      "1. untuk riset multi-topik/perbandingan, pakai `delegateSubagents` dengan beberapa `researcher` paralel (atau pecah jadi 2-3 query `webSearch` fokus).\n" +
       "2. baca sumber paling relevan dengan `webFetch` agar tidak mengandalkan snippet pendek.\n" +
       "3. rangkum perbandingan konkret (kelebihan, kekurangan, trade-off, rekomendasi akhir) + tautan sumber.\n" +
       "tetap santai, jelas, tanpa basa-basi formal.",

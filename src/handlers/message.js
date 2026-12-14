@@ -12,6 +12,7 @@ import {
 import { registerActiveRun, RunCancelledError } from "../agent/active-runs.js";
 import { executeTool, dispatchRepo } from "../tools/executor.js";
 import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/harness.js";
+import { runSubagentSwarm } from "../agent/subagents.js";
 import { validateToolArgs, isReadOnlyTool } from "../agent/registry.js";
 import { detectScope, extractLatestUserText, recentUserTexts, isRepoTool } from "../agent/scope.js";
 import { resolveAgentMode } from "../agent/mode.js";
@@ -489,6 +490,28 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           }
           console.log(`Executing Tool: ${name}`, args);
           if (!isReadOnlyTool(name)) stateMutated = true;
+          if (name === 'delegateSubagents') {
+            const count = Math.min(4, Array.isArray(args?.tasks) ? args.tasks.length : 0);
+            await sendProgress(`langkah ${iteration}: menjalankan ${count} sub-agent paralel...`);
+            const tSub = Date.now();
+            const swarmRes = await runSubagentSwarm(args?.tasks, {
+              env,
+              chatId,
+              providerConfigs,
+              signal,
+              tracer,
+              scope: loopScope,
+              toolExecutor: execTool,
+            });
+            assertNotCancelled();
+            tracer.add("tool", name, {
+              ok: swarmRes.okCount > 0,
+              ms: Date.now() - tSub,
+              args: summarizeArgs(args),
+              note: `${swarmRes.okCount}/${swarmRes.count} ok`,
+            });
+            return swarmRes;
+          }
           await sendProgress(`langkah ${iteration}: menjalankan ${name}`);
           const tTool = Date.now();
           const res = await runHarnessToolCall(name, args, env, chatId, toolCache, { toolExecutor: execTool });

@@ -103,6 +103,40 @@ export const githubTools = [
         },
       },
       {
+        name: "delegateSubagents",
+        description: "Menjalankan 1-4 sub-agent spesialis secara paralel dengan konteks terisolasi (read-only) untuk riset multi-topik, eksplorasi beberapa area repo sekaligus, atau review kode/PR sebelum disintesis.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            tasks: {
+              type: "ARRAY",
+              description: "Daftar sub-tugas paralel (maksimal 4 worker).",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  role: {
+                    type: "STRING",
+                    description: "Peran worker: 'researcher' (riset web), 'explorer' (eksplorasi repo GitHub), 'reviewer' (audit kode/PR), atau 'analyst' (gabungan).",
+                    enum: ["researcher", "explorer", "reviewer", "analyst"],
+                  },
+                  goal: {
+                    type: "STRING",
+                    description: "Instruksi spesifik yang harus dikumpulkan/dianalisis oleh sub-agent ini.",
+                  },
+                  model_tier: {
+                    type: "STRING",
+                    description: "Opsional: 'fast' (model ringan/cepat) atau 'smart' (model reasoning 120B). Default sesuai role.",
+                    enum: ["fast", "smart"],
+                  },
+                },
+                required: ["role", "goal"],
+              },
+            },
+          },
+          required: ["tasks"],
+        },
+      },
+      {
         name: "createOrUpdateFile",
         description: "Membuat baru atau memperbarui file yang sudah ada di repositori GitHub.",
         parameters: {

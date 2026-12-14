@@ -348,4 +348,125 @@ describe("AgentSession (GHA runner)", () => {
     );
     expect(sawAuditReject).toBe(true);
   });
+
+  it("Lead AgentSession dapat memanggil spawnSubagents secara paralel (read-only) lalu mengedit file & finishTask", async () => {
+    const dir = initGitWorkspace();
+    writeFileSync(join(dir, "a.js"), "export const a = 'alpha';\n");
+    writeFileSync(join(dir, "b.js"), "export const b = 'beta';\n");
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-m", "add a and b"], { cwd: dir });
+
+    const tools = createRunnerTools(dir);
+    let activeWorkers = 0;
+    let maxConcurrentWorkers = 0;
+    const origRead = tools.readFile;
+    tools.readFile = async (args) => {
+      activeWorkers++;
+      maxConcurrentWorkers = Math.max(maxConcurrentWorkers, activeWorkers);
+      await new Promise((r) => setTimeout(r, 25));
+      const out = await origRead(args);
+      activeWorkers--;
+      return out;
+    };
+
+    const fetchMock = vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const sys = body.messages?.[0]?.content || "";
+      if (sys.includes("sistem validator independen") || sys === "") {
+        // Validator call puts prompt in messages[0] (role user)
+        if (String(body.messages?.[0]?.content || "").includes("sistem validator independen")) {
+          return new Response(JSON.stringify({
+            choices: [{ message: { role: "assistant", content: JSON.stringify({ isComplete: true, reason: "ok" }) } }],
+          }), { status: 200 });
+        }
+      }
+
+      // Sub-agent prompts contain 'sub-agent lokal'
+      if (sys.includes("sub-agent lokal")) {
+        const userGoal = body.messages?.[1]?.content || "";
+        const target = userGoal.includes("a.js") ? "a.js" : "b.js";
+        const hasToolResult = body.messages.some((m) => m.role === "tool");
+        // Verify child does NOT receive writeFile or spawnSubagents
+        const childToolNames = (body.tools || []).map((t) => t.function.name);
+        expect(childToolNames).not.toContain("writeFile");
+        expect(childToolNames).not.toContain("spawnSubagents");
+        if (!hasToolResult) {
+          return new Response(JSON.stringify({
+            choices: [{
+              message: {
+                role: "assistant",
+                tool_calls: [{ id: "r1", type: "function", function: { name: "readFile", arguments: JSON.stringify({ path: target }) } }],
+              },
+            }],
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          choices: [{ message: { role: "assistant", content: `Temuan dari ${target}: OK` } }],
+        }), { status: 200 });
+      }
+
+      // Lead agent turns
+      const hasSubagentResult = body.messages.some((m) => m.role === "tool" && String(m.content).includes("Temuan dari a.js"));
+      const hasWriteResult = body.messages.some((m) => m.role === "tool" && String(m.content).includes("berhasil ditulis"));
+      if (!hasSubagentResult) {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              tool_calls: [{
+                id: "s1",
+                type: "function",
+                function: {
+                  name: "spawnSubagents",
+                  arguments: JSON.stringify({
+                    tasks: [
+                      { role: "explorer", goal: "Baca a.js", model_tier: "fast" },
+                      { role: "explorer", goal: "Baca b.js", model_tier: "fast" },
+                    ],
+                  }),
+                },
+              }],
+            },
+          }],
+        }), { status: 200 });
+      }
+      if (!hasWriteResult) {
+        return new Response(JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              tool_calls: [{
+                id: "w1",
+                type: "function",
+                function: { name: "writeFile", arguments: '{"path":"index.js","content":"export const x = 9;\\n"}' },
+              }],
+            },
+          }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        choices: [{
+          message: {
+            role: "assistant",
+            tool_calls: [{
+              id: "f1",
+              type: "function",
+              function: { name: "finishTask", arguments: '{"hasModifications":true,"commitMessage":"feat: combine findings","prTitle":"Combine findings"}' },
+            }],
+          },
+        }],
+      }), { status: 200 });
+    });
+
+    const session = new AgentSession("gabungkan a.js dan b.js", tools, async () => {}, false, null, {
+      cwd: dir,
+      retryDelayMs: 0,
+      fetchImpl: fetchMock,
+      env: { AI_PROVIDERS: "nvidia", NVIDIA_API_KEY: "nv1", NVIDIA_MODELS: "nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b" },
+    });
+
+    const res = await session.start();
+    expect(maxConcurrentWorkers).toBe(2);
+    expect(res.commitMessage).toBe("feat: combine findings");
+  });
 });

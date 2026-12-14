@@ -34,8 +34,10 @@ describe("harness", () => {
   it("cache hanya untuk tool baca", async () => {
     const exec = vi.fn(async () => ({ ok: 1 }));
     const cache = new Map();
-    await runHarnessToolCall("webSearch", { q: 1 }, {}, "1", cache, { toolExecutor: exec });
-    await runHarnessToolCall("webSearch", { q: 1 }, {}, "1", cache, { toolExecutor: exec });
+    const r1 = await runHarnessToolCall("webSearch", { q: 1 }, {}, "1", cache, { toolExecutor: exec });
+    const r2 = await runHarnessToolCall("webSearch", { q: 1 }, {}, "1", cache, { toolExecutor: exec });
+    expect(r1).toEqual({ ok: true, result: { ok: 1 } });
+    expect(r2).toEqual({ ok: true, result: { ok: 1 } });
     await runHarnessToolCall("remember", { k: 1 }, {}, "1", cache, { toolExecutor: exec });
     await runHarnessToolCall("remember", { k: 1 }, {}, "1", cache, { toolExecutor: exec });
     expect(exec).toHaveBeenCalledTimes(3);
@@ -133,6 +135,7 @@ describe("registry", () => {
     expect(all).not.toContain("runCommand");
     expect(all).toContain("getFileContent");
     expect(getToolsForMode(true).every((t) => isReadOnlyTool(t.name))).toBe(true);
+    expect(isReadOnlyTool("delegateSubagents")).toBe(true);
     expect(isReadOnlyTool("toolPalsu")).toBe(false);
   });
 });

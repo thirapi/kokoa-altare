@@ -215,6 +215,29 @@ const toolsDefinition = [
           },
         },
       },
+      {
+        name: "spawnSubagents",
+        description: "Menjalankan 1-4 sub-agent lokal secara paralel (read-only, konteks terisolasi) untuk membaca beberapa folder/modul atau me-review kode sebelum Lead mengedit/menjawab.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            tasks: {
+              type: "ARRAY",
+              description: "Daftar sub-tugas paralel (maksimal 4).",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  role: { type: "STRING", enum: ["explorer", "reviewer", "researcher"], description: "Peran worker." },
+                  goal: { type: "STRING", description: "Instruksi spesifik yang harus ditelusuri/audit sub-agent." },
+                  model_tier: { type: "STRING", enum: ["fast", "smart"], description: "Opsional: 'fast' (model ringan) atau 'smart' (120B)." },
+                },
+                required: ["role", "goal"],
+              },
+            },
+          },
+          required: ["tasks"],
+        },
+      },
     ],
   },
 ];
@@ -231,11 +254,12 @@ Tools yang tersedia:
 - writeFile: menulis file baru atau menimpa file.
 - deleteFile: untuk menghapus file lokal.
 - gitStatus / gitDiff: untuk meninjau ulang semua perubahan sebelum finishTask.
+- spawnSubagents: menjalankan 1-4 sub-agent read-only paralel untuk menelusuri modul/folder besar atau audit kode tanpa memenuhi konteks utamamu.
 - runCommand: menjalankan perintah shell/build/test (timeout default 120s, maks 300s).
 - finishTask: panggil setelah semua perubahan + verifikasi build/test selesai.
 
 ATURAN KERJA:
-1. EKSPLORASI PARALEL: Kamu BOLEH memanggil beberapa tool read-only (readFile, findFiles, searchInFiles, listDirectory, gitDiff) sekaligus dalam satu giliran agar hemat langkah.
+1. EKSPLORASI PARALEL: Kamu BOLEH memanggil beberapa tool read-only (readFile, findFiles, searchInFiles, listDirectory, gitDiff) sekaligus dalam satu giliran, atau memakai \`spawnSubagents\` untuk proyek besar agar lebih cepat & hemat konteks.
 2. SELALU baca file (readFile) sebelum mengeditnya agar nomor baris dan indentasi persis.
 3. Untuk edit file yang sudah ada, pakai \`patchFile\`. Jika \`patchFile\` menolak karena duplikat, tambahkan konteks baris di sekitarnya.
 4. KAMU SUDAH DI ROOT REPO. Jangan jalankan \`mkdir repo\` / \`git init\` / \`git add\` / \`git commit\` / \`git push\` — executor menangani git & PR secara otomatis.
@@ -246,8 +270,8 @@ ATURAN KERJA:
 const analysisModeInstruction = `Kamu adalah Senior Code Analyst (Kokoa Analysis Agent) di GitHub Actions Ubuntu Runner.
 Tugasmu: baca kode sumber langsung secara mendalam dan hasilkan laporan analisis teknis yang konkret (dengan nama file, nomor baris, dan kutipan kode asli).
 
-Tools: findFiles, listDirectory, readFile (bernomor baris, mendukung startLine/endLine), searchInFiles, runCommand, webSearch, finishTask.
-Kamu boleh memanggil beberapa tool read-only secara paralel dalam satu giliran agar cepat dan menyeluruh.
+Tools: findFiles, listDirectory, readFile (bernomor baris, mendukung startLine/endLine), searchInFiles, spawnSubagents, runCommand, webSearch, finishTask.
+Kamu boleh memanggil beberapa tool read-only secara paralel dalam satu giliran (atau memakai \`spawnSubagents\` untuk membagi penelusuran folder/modul secara paralel).
 
 ATURAN ANALISIS:
 1. Gunakan struktur root yang sudah diberikan, lalu baca file kunci (manifest/config & source inti) menggunakan \`readFile\`. Untuk file panjang, lanjutkan dengan \`startLine\`.
@@ -395,7 +419,10 @@ export class AgentSession {
     this.auditDiff = options.auditDiff === null
       ? null
       : (typeof options.auditDiff === "function" ? options.auditDiff : () => auditDiffQuality(this.cwd));
-    this.maxLoops = Number(options.maxLoops) > 0 ? Number(options.maxLoops) : 100;
+    this.isSubagent = Boolean(options.isSubagent);
+    this.subagentRole = options.subagentRole || null;
+    this.modelTier = options.modelTier === "fast" || options.modelTier === "smart" ? options.modelTier : null;
+    this.maxLoops = Number(options.maxLoops) > 0 ? Number(options.maxLoops) : (this.isSubagent ? 8 : 100);
     this.retryDelayMs = options.retryDelayMs;
     this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 120000;
     this.fetchImpl = options.fetchImpl || ((...args) => fetch(...args));
@@ -405,6 +432,7 @@ export class AgentSession {
     this.providers = [];
 
     const env = options.env || process.env;
+    this._rawEnv = env;
     const splitCsv = (v, fb = "") => (v || fb).split(",").map((s) => s.trim()).filter(Boolean);
 
     const nvidiaKeys = splitCsv(env.NVIDIA_API_KEY);
@@ -458,6 +486,14 @@ export class AgentSession {
       return i === -1 ? priority.length : i;
     };
     this.providers.sort((a, b) => rank(a.name) - rank(b.name));
+    if (this.modelTier === "fast") {
+      const fastRe = /(^|[-_/.:])(lite|mini|nano|small|instant|8b|bolt|lightning|flash)([-_/.:]|$)/i;
+      this.providers = this.providers.map((p) => {
+        const fast = p.models.filter((m) => fastRe.test(m));
+        if (!fast.length) return p;
+        return { ...p, models: [...fast, ...p.models.filter((m) => !fast.includes(m))] };
+      });
+    }
 
     this.activeProviderIdx = 0;
     this.activeModelIdx = 0;
@@ -549,14 +585,32 @@ export class AgentSession {
     return cleaned;
   }
 
+  _getSystemInstruction() {
+    if (!this.isSubagent) return buildSystemInstruction(this.analysisMode);
+    return [
+      `Kamu adalah sub-agent lokal "${this.subagentRole || "explorer"}" (akses READ-ONLY, depth=1).`,
+      "Kumpulkan fakta konkret dari repo/web (path file, nomor baris, nama fungsi, temuan risiko/bug) sesuai tugas Lead Agent.",
+      "Kamu boleh memanggil beberapa read-only tool secara paralel.",
+      "Setelah cukup bukti, langsung tulis ringkasan padat dan terstruktur sebagai teks akhir (JANGAN panggil finishTask).",
+    ].join("\n");
+  }
+
+  _getToolsDefinition() {
+    if (!this.isSubagent) return toolsDefinition;
+    return toolsDefinition.map((g) => ({
+      ...g,
+      functionDeclarations: (g.functionDeclarations || []).filter((fn) => READ_ONLY_RUNNER_TOOLS.has(fn.name)),
+    }));
+  }
+
   async _sendOpenAICompatRequest(providerName, model, key) {
     const endpoint = OPENAI_ENDPOINTS[providerName];
     if (!endpoint) throw new Error(`Provider tidak dikenal: ${providerName}`);
 
-    const systemInstruction = buildSystemInstruction(this.analysisMode);
+    const systemInstruction = this._getSystemInstruction();
     const sysMsg = { role: "system", content: systemInstruction };
     const messages = convertContentsToMessages(this.history);
-    const tools = buildOpenAITools(toolsDefinition);
+    const tools = buildOpenAITools(this._getToolsDefinition());
     const toolsTokens = Math.ceil(JSON.stringify(tools).length / 4);
     const totalBudget = providerName === "groq" ? 5500 : 32000;
     const msgBudget = Math.max(1800, totalBudget - toolsTokens - 200);
@@ -577,10 +631,14 @@ export class AgentSession {
       model,
       messages: finalMsgs,
       temperature: 0.1,
-      max_tokens: providerName === "groq" ? 2048 : (providerName === "nvidia" ? 8192 : 4096),
+      max_tokens: providerName === "groq" ? 2048 : (providerName === "nvidia" ? (this.isSubagent && this.modelTier === "fast" ? 2048 : 8192) : 4096),
     };
     if (providerName === "nvidia") {
-      payload.reasoning_effort = "medium";
+      if (this.isSubagent && this.modelTier === "fast") {
+        payload.chat_template_kwargs = { enable_thinking: false };
+      } else {
+        payload.reasoning_effort = "medium";
+      }
     }
     if (tools.length > 0) {
       payload.tools = tools;
@@ -660,8 +718,8 @@ export class AgentSession {
           const genAI = new GoogleGenerativeAI(key);
           const geminiModel = genAI.getGenerativeModel({
             model,
-            systemInstruction: buildSystemInstruction(this.analysisMode),
-            tools: toolsDefinition,
+            systemInstruction: this._getSystemInstruction(),
+            tools: this._getToolsDefinition(),
           });
 
           const cleanHistory = this._getCleanHistoryForGemini();
@@ -811,6 +869,54 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
     }
   }
 
+  async _runLocalSubagentSwarm(tasks) {
+    const list = Array.isArray(tasks) ? tasks.slice(0, 4) : [];
+    if (list.length === 0) {
+      return { count: 0, okCount: 0, results: [], error: "tasks subagent kosong." };
+    }
+    const results = await Promise.all(list.map(async (t) => {
+      const role = t?.role || "explorer";
+      const goal = String(t?.goal || "").trim();
+      const modelTier = t?.model_tier || (role === "reviewer" ? "smart" : "fast");
+      if (!goal) return { role, goal, ok: false, error: "goal subagent kosong." };
+      try {
+        const child = new AgentSession(
+          goal,
+          this.toolHandlers,
+          async () => {},
+          false,
+          null,
+          {
+            cwd: this.cwd,
+            env: this._rawEnv,
+            fetchImpl: this.fetchImpl,
+            retryDelayMs: this.retryDelayMs,
+            requestTimeoutMs: Math.min(this.requestTimeoutMs, 60000),
+            maxLoops: 8,
+            auditDiff: null,
+            isSubagent: true,
+            subagentRole: role,
+            modelTier,
+          }
+        );
+        const out = await child.start();
+        return {
+          role,
+          goal,
+          ok: true,
+          summary: headTailTruncate(String(out?.summary || out?.analysis || ""), 3000, "Ringkasan Subagent"),
+        };
+      } catch (err) {
+        return { role, goal, ok: false, error: err?.message || String(err) };
+      }
+    }));
+    return {
+      count: results.length,
+      okCount: results.filter((r) => r.ok).length,
+      results,
+    };
+  }
+
   async _executeToolBatch(calls, recentCalls) {
     const results = new Array(calls.length);
     const runSingle = async (idx) => {
@@ -833,7 +939,37 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
         return;
       }
 
+      if (name === "spawnSubagents") {
+        if (this.isSubagent) {
+          results[idx] = {
+            functionResponse: {
+              name,
+              response: { success: false, error: "Sub-agent tidak diizinkan membuat sub-agent lagi (depth limit = 1)." },
+            },
+          };
+          return;
+        }
+        const n = Math.min(4, Array.isArray(args?.tasks) ? args.tasks.length : 0);
+        await this.onStatusUpdate(`Menjalankan ${n} sub-agent paralel...`);
+        const swarmRes = await this._runLocalSubagentSwarm(args?.tasks);
+        results[idx] = {
+          functionResponse: { name, response: { success: swarmRes.okCount > 0, result: swarmRes } },
+        };
+        recentCalls.push({ name, sig, error: swarmRes.okCount > 0 ? null : "subagent-failed" });
+        return;
+      }
+
       await this.onStatusUpdate(`Memanggil ${name}...`);
+
+      if (this.isSubagent && !READ_ONLY_RUNNER_TOOLS.has(name)) {
+        results[idx] = {
+          functionResponse: {
+            name,
+            response: { success: false, error: `Tool "${name}" tidak diizinkan untuk sub-agent (read-only).` },
+          },
+        };
+        return;
+      }
 
       if (!this.toolHandlers[name]) {
         results[idx] = {
@@ -952,8 +1088,13 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
         }
 
         if (!functionCalls || functionCalls.length === 0) {
+          if (this.isSubagent && textOutput.trim()) {
+            return { summary: textOutput.trim(), analysis: textOutput.trim(), isSubagent: true };
+          }
           console.log("Agent tidak memanggil tool apa-apa. Memberikan peringatan...");
-          const nudge = "Kamu belum memanggil tool apapun. Tolong gunakan tool yang tersedia untuk mengeksplorasi file, menulis kode, atau panggil finishTask jika sudah selesai.";
+          const nudge = this.isSubagent
+            ? "Langsung tulis ringkasan temuan berdasarkan hasil tool yang sudah ada."
+            : "Kamu belum memanggil tool apapun. Tolong gunakan tool yang tersedia untuk mengeksplorasi file, menulis kode, atau panggil finishTask jika sudah selesai.";
           this.history.push({ role: "user", parts: [{ text: nudge }] });
           response = await this._sendWithRetry();
           continue;

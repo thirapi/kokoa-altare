@@ -73,13 +73,15 @@ export function safeTruncate(output, maxChars = 15000) {
   return output;
 }
 
+const UNCACHED_TOOLS = new Set(['delegateSubagents']);
+
 export async function runHarnessToolCall(name, args, env, chatId, toolCache, options = {}) {
   const exec = options.toolExecutor || executeTool;
   const cacheKey = `${name}:${JSON.stringify(args)}`;
-  const canCache = !isWriteTool(name);
+  const canCache = !isWriteTool(name) && !UNCACHED_TOOLS.has(name);
 
   if (canCache && toolCache?.has(cacheKey)) {
-    return toolCache.get(cacheKey);
+    return { ok: true, result: toolCache.get(cacheKey) };
   }
 
   const configuredTimeout = Number(env?.TOOL_EXECUTION_TIMEOUT_MS);

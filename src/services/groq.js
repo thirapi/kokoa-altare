@@ -11,7 +11,7 @@ import { getRecentMemories } from "../db/index.js";
 
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
-function convertParamsToOpenAI(params) {
+export function convertParamsToOpenAI(params) {
   if (!params) return params;
   const result = { ...params };
   if (result.type) result.type = result.type.toLowerCase();
@@ -50,6 +50,7 @@ const ESSENTIAL_TOOLS = [
   'setReminder', 'getReminders', 'deleteReminder',
   'createTaskPlan', 'getTaskPlan', 'updateTaskStatus', 'clearTaskPlan',
   'webSearch', 'webFetch', 'inspectTelegramUser',
+  'delegateSubagents',
   'triggerDeveloperWorkflow', 'checkWorkflowStatus',
 ];
 
@@ -86,7 +87,7 @@ const GITHUB_TOOLS = [
 // (baca/tulis file, branch, PR, dispatch GHA) tetap tersedia.
 const GROQ_DROPPED_TOOLS = new Set([
   'mergePullRequest', 'addLabels', 'assignUser', 'createIssueComment',
-  'updateIssueState', 'updatePRState', 'deleteFile',
+  'updateIssueState', 'updatePRState', 'deleteFile', 'delegateSubagents',
 ]);
 
 const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',
@@ -146,7 +147,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
   const common = [
     "[MATRIKS PEMILIHAN TOOL - RINGKAS]",
     "- Obrolan santai / penjelasan konsep / terjemahan / matematika -> jawab langsung TANPA tool.",
-    "- Info terkini / dokumentasi / isi URL -> `webSearch` atau `webFetch`.",
+    "- Info terkini / dokumentasi / isi URL -> `webSearch` atau `webFetch`; bila butuh riset banyak sudut sekaligus -> `delegateSubagents` (`researcher`).",
     "- Media & profil Telegram -> `imageSearch` + `sendPhoto`, `youtubeMp3` + `sendAudio`, `inspectTelegramUser`.",
     "- Info pribadi / preferensi / jadwal pengingat -> `remember`, `recall`, `recallAll`, `setReminder`.",
     "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
@@ -156,6 +157,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     ...common,
     "- Tugas multi-langkah kompleks -> buat daftar langkah dengan `createTaskPlan` & perbarui dengan `updateTaskStatus`.",
     "- Repo ringan (kenal repo, baca 1-3 file, review PR, buat issue, edit 1-2 file kecil) -> mulai dari `getRepoOverview`, lalu `getFileContent` / `getPRDiff` / `createBranch` / `createOrUpdateFile` / `createPullRequest`.",
+    "- Investigasi paralel (baca banyak area repo, audit review, atau gabungan riset + kode tanpa mengubah file) -> `delegateSubagents` (`explorer`/`reviewer`/`researcher`/`analyst`, maks 4 worker).",
     "- Repo kompleks (fitur baru, refactor multi-file, pasang deps, jalankan lint/typecheck/test, atau analisis menyeluruh) -> langsung delegasikan via `triggerDeveloperWorkflow` (mode `code` / `analysis`).",
     "- Kalau nama repo atau preferensi penting belum disebut, cek `recallAll` dulu sebelum bertanya 1x secara singkat.",
   ].join("\n");
