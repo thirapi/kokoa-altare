@@ -28,6 +28,33 @@ describe("formatter", () => {
   it("stripHtml", () => {
     expect(stripHtml("<b>a</b> &amp; &lt;b&gt;")).toBe("a & <b>");
   });
+
+  it("tabel Markdown dikonversi otomatis jadi poin rapi (bukan pipe mentah)", () => {
+    const md = [
+      "| | vitest | node:test |",
+      "|---|---|---|",
+      "| kecepatan | cepat | lumayan |",
+      "| esm | vite transform | native |",
+      "",
+      "| Tool | Fungsi |",
+      "|---|---|",
+      "| webSearch | cari web |",
+      "",
+      "```",
+      "| col1 | col2 |",
+      "|---|---|",
+      "```",
+    ].join("\n");
+    const html = markdownToRichHtml(md);
+    const [prosePart] = html.split("<pre>");
+    expect(prosePart).not.toContain("|---|");
+    expect(prosePart).toContain("<b>kecepatan</b>");
+    expect(html).toContain("• <b>vitest</b>: cepat");
+    expect(html).toContain("• <b>node:test</b>: lumayan");
+    expect(html).toContain("• <b>webSearch</b> — cari web");
+    // Tabel di dalam blok kode tetap dipertahankan utuh
+    expect(html).toContain("<pre><code>| col1 | col2 |\n|---|---|</code></pre>");
+  });
 });
 
 describe("harness", () => {

@@ -133,4 +133,28 @@ describe("Altare Sub-Agent Swarm", () => {
     expect(tracer.events.some((e) => e.kind === "tool" && e.name === "delegateSubagents" && e.ok === true)).toBe(true);
     expect(tracer.events.some((e) => e.kind === "subagent" && e.ok === true)).toBe(true);
   });
+
+  it("melakukan wrap-up synthesis tanpa tool saat worker mencapai batas iterasi", async () => {
+    const toolExecutor = vi.fn(async () => ({ results: [{ snippet: "Jest mendukung ESM experimental" }] }));
+    let callIdx = 0;
+    const seenToolCounts = [];
+    const callProviderOverride = vi.fn(async (_prov, _model, _key, _sys, _contents, toolSchemas) => {
+      callIdx++;
+      seenToolCounts.push(toolSchemas.openAITools.length);
+      if (callIdx <= 2) {
+        return callResp("webSearch", { query: `jest esm ${callIdx}` });
+      }
+      return textResp("Ringkasan Jest: butuh --experimental-vm-modules untuk native ESM.");
+    });
+
+    const out = await runSubagentWorker(
+      { role: "researcher", goal: "riset jest node 22", model_tier: "fast" },
+      { env: baseEnv(), providerConfigs, maxIterations: 2, toolExecutor, callProviderOverride }
+    );
+
+    expect(out.ok).toBe(true);
+    expect(out.toolCount).toBe(2);
+    expect(out.summary).toContain("Ringkasan Jest");
+    expect(seenToolCounts).toEqual([2, 2, 0]); // giliran ke-3 dipaksa tanpa tool!
+  });
 });

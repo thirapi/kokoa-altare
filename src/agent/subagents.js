@@ -231,20 +231,9 @@ export async function runSubagentWorker(task, opts = {}) {
     let iteration = 0;
     let emptyRetries = 0;
 
-    while (iteration < maxIterations) {
-      checkAborted();
-      if (Date.now() - startedAt > timeoutMs) {
-        return {
-          role, goal, ok: false, model: modelUsed, summary: "",
-          toolCount, ms: Date.now() - startedAt, tainted,
-          error: "sub-agent timeout.",
-        };
-      }
-      iteration++;
-
+    const callFirstAvailableModel = async (schemasForTurn) => {
       let response = null;
       let lastErr = null;
-
       for (const provider of providerConfigs) {
         if (failedProviders.has(provider.name)) continue;
         if (env.CHAT_HISTORY?.get && providerConfigs.length > 1) {
@@ -267,12 +256,11 @@ export async function runSubagentWorker(task, opts = {}) {
           const keys = shuffleArray([...provider.keys]).slice(0, 2);
           for (const key of keys) {
             checkAborted();
-            if (Date.now() - startedAt > timeoutMs) break outer;
             let iterTimer;
             let onAbort;
             try {
               const callFn = opts.callProviderOverride || callSubagentProvider;
-              const iterPromise = callFn(provider.name, model, key, systemPrompt, contents, toolSchemas, env, tier);
+              const iterPromise = callFn(provider.name, model, key, systemPrompt, contents, schemasForTurn, env, tier);
               const races = [
                 iterPromise,
                 new Promise((_, reject) => {
@@ -313,6 +301,21 @@ export async function runSubagentWorker(task, opts = {}) {
         if (response) break;
         failedProviders.add(provider.name);
       }
+      return { response, lastErr };
+    };
+
+    while (iteration < maxIterations) {
+      checkAborted();
+      if (Date.now() - startedAt > timeoutMs) {
+        return {
+          role, goal, ok: false, model: modelUsed, summary: "",
+          toolCount, ms: Date.now() - startedAt, tainted,
+          error: "sub-agent timeout.",
+        };
+      }
+      iteration++;
+
+      const { response, lastErr } = await callFirstAvailableModel(toolSchemas);
 
       if (!response) {
         return {
@@ -380,6 +383,30 @@ export async function runSubagentWorker(task, opts = {}) {
         continue;
       }
       break;
+    }
+
+    // Giliran penutup tanpa tool jika sub-agent sudah mengumpulkan fakta tapi kehabisan iterasi.
+    if (toolCount > 0 && !signal?.aborted && Date.now() - startedAt <= timeoutMs + 15000) {
+      contents.push({
+        role: "user",
+        parts: [{
+          text: "Batas iterasi tool tercapai. JANGAN memanggil tool lagi — langsung rangkum semua fakta penting yang sudah kamu kumpulkan di atas secara padat dan terstruktur.",
+        }],
+      });
+      const { response: wrapResp } = await callFirstAvailableModel({ allowedNames: new Set(), openAITools: [], geminiTools: [] });
+      const wrapText = wrapResp?.candidates?.[0]?.content?.parts?.map((p) => p.text).filter(Boolean).join("\n").trim();
+      if (wrapText) {
+        return {
+          role,
+          goal,
+          ok: true,
+          model: modelUsed,
+          summary: headTailTruncate(wrapText, 3000, "Ringkasan Subagent"),
+          toolCount,
+          ms: Date.now() - startedAt,
+          tainted,
+        };
+      }
     }
 
     return {

@@ -499,6 +499,7 @@ export class AgentSession {
     this.activeModelIdx = 0;
     this.activeKeyIdx = 0;
     this.blacklistedCombos = new Set();
+    this._forceNoTools = false;
   }
 
   _getActiveConfig() {
@@ -596,6 +597,7 @@ export class AgentSession {
   }
 
   _getToolsDefinition() {
+    if (this._forceNoTools) return [];
     if (!this.isSubagent) return toolsDefinition;
     return toolsDefinition.map((g) => ({
       ...g,
@@ -716,10 +718,11 @@ export class AgentSession {
       try {
         if (providerName === "gemini") {
           const genAI = new GoogleGenerativeAI(key);
+          const activeTools = this._getToolsDefinition();
           const geminiModel = genAI.getGenerativeModel({
             model,
             systemInstruction: this._getSystemInstruction(),
-            tools: this._getToolsDefinition(),
+            tools: activeTools.length > 0 ? activeTools : undefined,
           });
 
           const cleanHistory = this._getCleanHistoryForGemini();
@@ -1255,6 +1258,24 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
           throw err;
         }
       }
+    }
+
+    if (!isTaskFinished && this.isSubagent) {
+      try {
+        this._forceNoTools = true;
+        this.history.push({
+          role: "user",
+          parts: [{ text: "Batas iterasi tercapai. Langsung tulis ringkasan semua temuanmu dari hasil tool di atas sekarang tanpa memanggil tool lagi." }],
+        });
+        const wrap = await this._sendWithRetry();
+        const wrapText = wrap?.text()?.trim();
+        if (wrapText) {
+          return { summary: wrapText, analysis: wrapText, isSubagent: true };
+        }
+      } catch (_) {} finally {
+        this._forceNoTools = false;
+      }
+      return { summary: "Sub-agent mencapai batas iterasi.", analysis: "", isSubagent: true };
     }
 
     if (!isTaskFinished) {

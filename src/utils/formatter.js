@@ -99,6 +99,19 @@ export function markdownToRichHtml(text) {
       i++;
       continue;
     }
+    if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = parseTableRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) {
+        rows.push(parseTableRow(lines[i]));
+        i++;
+      }
+      if (rows.length > 0 && headers.length >= 2) {
+        output.push(formatTableAsList(headers, rows));
+        continue;
+      }
+    }
     if (line.trim() === "") {
       output.push("");
       i++;
@@ -108,6 +121,35 @@ export function markdownToRichHtml(text) {
     i++;
   }
   return output.join("\n");
+}
+
+function parseTableRow(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(line) {
+  return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+}
+
+function formatTableAsList(headers, rows) {
+  const isMatrix = !headers[0];
+  const isTwoCol = !isMatrix && headers.length === 2;
+  const blocks = rows.map((cells) => {
+    if (isTwoCol) {
+      return `• <b>${inlineFormat(cells[0] || "")}</b> — ${inlineFormat(cells[1] || "")}`;
+    }
+    const title = isMatrix
+      ? (cells[0] ? `<b>${inlineFormat(cells[0])}</b>` : null)
+      : `• <b>${inlineFormat(cells[0] || "")}</b>`;
+    const details = [];
+    for (let c = 1; c < headers.length; c++) {
+      const label = headers[c] || `Kolom ${c + 1}`;
+      const val = cells[c] ?? "";
+      details.push(`${isMatrix ? "• " : "  "}<b>${inlineFormat(label)}</b>: ${inlineFormat(val)}`);
+    }
+    return [title, ...details].filter(Boolean).join("\n");
+  });
+  return blocks.join(isTwoCol ? "\n" : "\n\n");
 }
 
 function escapeHtml(str) {
