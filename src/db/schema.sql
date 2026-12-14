@@ -67,11 +67,6 @@ CREATE TABLE IF NOT EXISTS chat_locks (
 CREATE INDEX IF NOT EXISTS idx_reminders_trigger
   ON reminders(trigger_at);
 
-CREATE TABLE IF NOT EXISTS spaces_pending (
-  chat_id TEXT PRIMARY KEY,
-  created_at INTEGER NOT NULL DEFAULT (unixepoch())
-);
-
 CREATE TABLE IF NOT EXISTS task_traces (
   id TEXT PRIMARY KEY,
   chat_id TEXT NOT NULL,
@@ -84,15 +79,7 @@ CREATE TABLE IF NOT EXISTS task_traces (
 );
 CREATE INDEX IF NOT EXISTS idx_task_traces_chat ON task_traces(chat_id, created_at);
 
-CREATE TABLE IF NOT EXISTS remote_jobs (
-  chat_id TEXT PRIMARY KEY,
-  runtime TEXT NOT NULL,
-  prompt TEXT,
-  started_at INTEGER NOT NULL DEFAULT (unixepoch())
-);
-
--- Status per chat yang sering ditulis (dedupe update & rate limit). Dipindah dari KV
--- (kuota gratis 1.000 tulis/hari) ke D1 (100.000 tulis/hari).
+-- Status per chat yang sering ditulis (dedupe update & rate limit).
 CREATE TABLE IF NOT EXISTS chat_state (
   chat_id TEXT PRIMARY KEY,
   last_update_id TEXT,

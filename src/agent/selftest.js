@@ -1,13 +1,12 @@
 // Smoke test production tanpa efek ke user: tidak mengirim pesan Telegram,
-// tidak menulis ke repo. Data uji memakai id/namespace khusus lalu dibersihkan.
+// tidak menulis ke repo. Data uji memakai id khusus lalu dibersihkan.
 import { saveTaskTrace, getLatestTaskTrace } from "../db/index.js";
 import { getChatState } from "../db/chat-state.js";
-import { semanticMemoryAvailable, indexMemory, forgetMemoryVector, EMBEDDING_MODEL } from "./semantic-memory.js";
 import { buildProviderConfigs } from "./providers.js";
 import { callGitHubAPI } from "../services/github.js";
 import { webSearch, imageSearch, songSearch, youtubeSearch, freeMusicSearch } from "../services/search.js";
 
-// Uji fitur pencarian dari jaringan runtime ini (hasil bisa beda dengan laptop).
+// Uji fitur pencarian dari jaringan runtime ini.
 const FEATURE_PROBES = [
   ["feature:webSearch", (env) => webSearch("berita teknologi hari ini", env), (r) => String(r).length > 50 ? "ada hasil" : null],
   ["feature:imageSearch", () => imageSearch("kucing oren lucu"), (r) => r?.length ? `${r.length} gambar, mis. ${new URL(r[0].imageUrl).hostname}` : null],
@@ -30,39 +29,21 @@ async function check(name, fn, timeoutMs = 20000) {
 
 export async function runSelftest(env, { deep = false, features = false } = {}) {
   const checks = [
-    check("d1:task_traces", async () => {
+    check("sqlite:task_traces", async () => {
       await saveTaskTrace(env, { id: "selftest", chatId: SELFTEST_CHAT, runtime: "selftest", prompt: "selftest", status: "ok", durationMs: 1, events: [] });
       const row = await getLatestTaskTrace(env, SELFTEST_CHAT);
       if (row?.id !== "selftest") throw new Error("trace tidak terbaca kembali");
       await env.DB.prepare("DELETE FROM task_traces WHERE chat_id = ?").bind(SELFTEST_CHAT).run();
       return "tulis/baca/hapus ok";
     }),
-    check("d1:chat_state", async () => {
+    check("sqlite:chat_state", async () => {
       const s = await getChatState(env, SELFTEST_CHAT);
-      if (s.backend !== "d1") throw new Error("jatuh ke KV — tabel chat_state belum ada");
-      return "backend d1";
-    }),
-    check("d1:remote_jobs", async () => {
-      await env.DB.prepare("SELECT count(*) AS n FROM remote_jobs").first();
-      return "tabel ada";
+      if (s.backend !== "sqlite") throw new Error("jatuh ke KV — tabel chat_state belum ada");
+      return "backend sqlite";
     }),
     check("kv", async () => {
       await env.CHAT_HISTORY.get("__selftest__");
       return "baca ok";
-    }),
-    check("workers-ai:embedding", async () => {
-      if (!env.AI?.run) throw new Error("binding AI tidak ada");
-      const out = await env.AI.run(EMBEDDING_MODEL, { text: ["selftest"] });
-      const dim = out?.data?.[0]?.length;
-      if (dim !== 1024) throw new Error(`dimensi ${dim}, harus 1024`);
-      return `dim ${dim}`;
-    }),
-    check("vectorize", async () => {
-      if (!semanticMemoryAvailable(env)) throw new Error("binding VECTORIZE/AI tidak ada");
-      if (!(await indexMemory(env, SELFTEST_CHAT, "selftest", "uji memori semantik"))) throw new Error("upsert gagal");
-      await forgetMemoryVector(env, SELFTEST_CHAT, "selftest");
-      const info = await env.VECTORIZE.describe?.().catch(() => null);
-      return info ? `upsert+hapus ok (dim ${info.dimensions ?? info.config?.dimensions ?? "?"}, vektor ${info.vectorCount ?? info.vectorsCount ?? "?"})` : "upsert+hapus ok";
     }),
     check("providers", async () => {
       const cfgs = await buildProviderConfigs(env);
@@ -78,19 +59,6 @@ export async function runSelftest(env, { deep = false, features = false } = {}) 
     check("github:token", async () => {
       const u = await callGitHubAPI(env, "user");
       return `login ${u.login}`;
-    }),
-    check("altare:health", async () => {
-      if (!env.ALTARE_AGENT_URL) return "tidak dikonfigurasi";
-      const r = await fetch(env.ALTARE_AGENT_URL, { signal: AbortSignal.timeout(15000) });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const h = await r.json();
-      return `${h.runtime} (${h.running}/${h.maxJobs} job)`;
-    }),
-    check("vercel:health", async () => {
-      if (!env.VERCEL_AGENT_URL) return "tidak dikonfigurasi";
-      const r = await fetch(env.VERCEL_AGENT_URL, { signal: AbortSignal.timeout(15000) });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return (await r.json()).runtime;
     }),
   ];
   if (features) {
@@ -110,7 +78,7 @@ export async function runSelftest(env, { deep = false, features = false } = {}) 
       const r = await fetch(env.MP3_CONVERTER_URL.replace(/\/+$/, "") + "/health", { signal: AbortSignal.timeout(10000) });
       const body = await r.text();
       if (!r.ok) throw new Error(`HTTP ${r.status} ${body.slice(0, 80)}`);
-      return `online dari Worker (${body.slice(0, 60)})`;
+      return `online (${body.slice(0, 60)})`;
     }).then((res) => ({ ...res, optional: true })));
   }
   if (deep) {

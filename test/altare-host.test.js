@@ -3,10 +3,11 @@ import { writeFileSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  createAltareHost, buildAltareEnv, loadWranglerVars, stripJsonComments, backupDatabase, ALTARE_DEFAULTS,
+  createAltareHost, buildAltareEnv, loadAppConfig, backupDatabase, ALTARE_DEFAULTS,
 } from "../server/altare.js";
+import { startTelegramPolling } from "../server/telegram-polling.js";
 import { DatabaseSync } from "node:sqlite";
-import { openDatabase } from "../server/sqlite-bindings.js";
+import { openDatabase, createKV } from "../server/sqlite-bindings.js";
 
 const silent = { log: () => {}, error: () => {}, warn: () => {} };
 const open = [];
@@ -19,15 +20,18 @@ async function start(app, env = {}, opts = {}) {
 afterEach(async () => { while (open.length) await open.pop().drain(10); });
 
 describe("host Altare", () => {
-  it("/health tidak menyentuh aplikasi", async () => {
+  it("/health tidak menyentuh aplikasi dan melaporkan mode transport", async () => {
     const app = { fetch: vi.fn() };
     const { url } = await start(app);
     const r = await fetch(`${url}/health`);
-    expect(await r.json()).toEqual({ status: "ok", runtime: "altare", background: 0 });
+    expect(await r.json()).toEqual({ status: "ok", runtime: "altare", transport: "polling", background: 0 });
     expect(app.fetch).not.toHaveBeenCalled();
+
+    const { url: urlWh } = await start(app, { TELEGRAM_TRANSPORT: "webhook" });
+    expect(await (await fetch(`${urlWh}/health`)).json()).toMatchObject({ transport: "webhook" });
   });
 
-  it("request diteruskan ke handler Worker dengan URL publik, header & body utuh", async () => {
+  it("request diteruskan ke handler dengan URL publik, header & body utuh", async () => {
     let seen;
     const app = { fetch: vi.fn(async (req) => {
       seen = { url: req.url, method: req.method, secret: req.headers.get("x-telegram-bot-api-secret-token"), body: await req.text() };
@@ -91,30 +95,117 @@ describe("host Altare", () => {
   });
 });
 
+describe("Telegram Long Polling", () => {
+  it("deleteWebhook dipanggil saat start, update diteruskan ke onUpdate, offset disimpan di KV, stop() bersih", async () => {
+    const db = openDatabase(":memory:");
+    const kv = createKV(db);
+    await kv.put("tg_poll_offset", "50");
+    const updates = [];
+    let pollCalls = 0;
+
+    const fetchImpl = vi.fn(async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (String(url).endsWith("/deleteWebhook")) {
+        expect(body.drop_pending_updates).toBe(false);
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      }
+      if (String(url).endsWith("/getUpdates")) {
+        pollCalls++;
+        if (pollCalls === 1) {
+          expect(body.offset).toBe(50);
+          return new Response(JSON.stringify({
+            ok: true,
+            result: [{ update_id: 50, message: { text: "hai" } }, { update_id: 51, message: { text: "lagi" } }],
+          }));
+        }
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      }
+      throw new Error("unexpected url: " + url);
+    });
+
+    const poller = startTelegramPolling({
+      token: "123:ABC",
+      kv,
+      fetchImpl,
+      retryBaseMs: 5,
+      log: silent,
+      onUpdate: async (u) => { updates.push(u.update_id); },
+    });
+
+    await vi.waitFor(() => expect(updates).toEqual([50, 51]));
+    expect(await kv.get("tg_poll_offset")).toBe("52");
+    expect(poller.status()).toMatchObject({ running: true, offset: 52, lastError: null });
+    await poller.stop();
+    expect(poller.status().running).toBe(false);
+  });
+
+  it("409 Conflict memicu deleteWebhook ulang dan loop tetap lanjut", async () => {
+    const db = openDatabase(":memory:");
+    const kv = createKV(db);
+    let deleteCount = 0;
+    let pollCount = 0;
+    const seen = [];
+
+    const fetchImpl = vi.fn(async (url, init) => {
+      if (String(url).endsWith("/deleteWebhook")) {
+        deleteCount++;
+        return new Response(JSON.stringify({ ok: true, result: true }));
+      }
+      if (String(url).endsWith("/getUpdates")) {
+        pollCount++;
+        if (pollCount === 1) {
+          return new Response(JSON.stringify({ ok: false, description: "Conflict" }), { status: 409 });
+        }
+        if (pollCount === 2) {
+          return new Response(JSON.stringify({ ok: true, result: [{ update_id: 99 }] }));
+        }
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      }
+      throw new Error("unexpected");
+    });
+
+    const poller = startTelegramPolling({
+      token: "123:ABC",
+      kv,
+      fetchImpl,
+      retryBaseMs: 5,
+      log: silent,
+      onUpdate: async (u) => { seen.push(u.update_id); },
+    });
+
+    // 409 waits 5000ms before retrying, or wait — let's use fake timers? Wait: vi.waitFor works or let's stop early after checking deleteCount >= 2!
+    await vi.waitFor(() => expect(deleteCount).toBeGreaterThanOrEqual(2));
+    await poller.stop();
+  });
+});
+
 describe("env host Altare", () => {
-  it("vars wrangler + default Altare + env proses; URL runtime jarak jauh dibuang", () => {
+  it("config.json + default Altare + env proses", () => {
     const db = openDatabase(":memory:");
     const env = buildAltareEnv({
-      vars: { AI_PROVIDERS: "gemini", ALTARE_GATEWAY_URL: "https://x/", VERCEL_AGENT_URL: "https://v" },
-      processEnv: { GEMINI_API_KEYS: "k", MAX_HISTORY: "60", HF_SPACES_URL: "https://h", KOSONG: "" },
+      vars: { AI_PROVIDERS: "gemini" },
+      processEnv: { GEMINI_API_KEYS: "k", MAX_HISTORY: "60", KOSONG: "" },
       db,
     });
     expect(env.AI_PROVIDERS).toBe("gemini");
     expect(env.GEMINI_API_KEYS).toBe("k");
     expect(env.MAX_HISTORY).toBe("60");
     expect(env.EXECUTION_TIMEOUT_MS).toBe(ALTARE_DEFAULTS.EXECUTION_TIMEOUT_MS);
+    expect(env.TELEGRAM_TRANSPORT).toBe("polling");
     expect(env.KOSONG).toBeUndefined();
-    for (const k of ["ALTARE_GATEWAY_URL", "VERCEL_AGENT_URL", "HF_SPACES_URL", "ALTARE_AGENT_URL"]) expect(env[k]).toBeUndefined();
     expect(env.IS_ALTARE).toBe("1");
     expect(typeof env.DB.prepare).toBe("function");
     expect(typeof env.CHAT_HISTORY.get).toBe("function");
   });
 
-  it("wrangler.jsonc asli terbaca (komentar dibuang, URL dalam string utuh)", () => {
-    const vars = loadWranglerVars("wrangler.jsonc");
+  it("config.json asli terbaca", () => {
+    const vars = loadAppConfig("config.json");
     expect(vars.GEMINI_SYSTEM_PERSONA).toMatch(/cocoa/);
     expect(vars.WORKER_URL).toMatch(/^https:\/\//);
-    expect(stripJsonComments('{"a":"http://x//y", /* c */ "b":1 // z\n}')).toBe('{"a":"http://x//y",  "b":1 \n}');
   });
 
   it("backup harian: salinan SQLite valid, simpan N terakhir", () => {

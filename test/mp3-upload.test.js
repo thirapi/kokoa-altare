@@ -81,10 +81,17 @@ describe("upload MP3 ke Telegram", () => {
 
 describe("selftest konverter", () => {
   it("konverter mati dilaporkan tapi opsional (tidak menggagalkan selftest)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (u) => (String(u).startsWith("https://mp3.contoh.id")
-      ? new Response("error code: 1033", { status: 530 })
-      : new Response("{}"))));
-    const report = await runSelftest(env, { features: true });
+    const { sqliteD1, fakeKV } = await import("./helpers.js");
+    const db = await sqliteD1();
+    const fullEnv = { ...env, DB: db, CHAT_HISTORY: fakeKV(), GITHUB_PAT_TOKEN: "g", GEMINI_API_KEYS: "k", GEMINI_MODELS: "m" };
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      const s = String(u);
+      if (s.startsWith("https://mp3.contoh.id")) return new Response("error code: 1033", { status: 530 });
+      if (s.includes("/getMe")) return new Response(JSON.stringify({ ok: true, result: { username: "kokoa_bot" } }));
+      if (s.includes("api.github.com/user")) return new Response(JSON.stringify({ login: "ccocoa" }), { headers: { "content-type": "application/json" } });
+      return new Response("{}");
+    }));
+    const report = await runSelftest(fullEnv, { features: true });
     const mp3 = report.results.find((r) => r.name.startsWith("feature:mp3Converter"));
     expect(mp3).toMatchObject({ ok: false, optional: true });
     expect(mp3.error).toMatch(/HTTP 530/);

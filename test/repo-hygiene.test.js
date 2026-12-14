@@ -1,12 +1,12 @@
 // Penjaga regresi level repo: secret tidak boleh kembali ter-hardcode,
-// dan workflow GHA wajib punya pengaman dasar.
+// workflow GHA & CI tetap aman, dan kode serverless tidak muncul kembali.
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
-    if (["node_modules", ".git", ".wrangler", "test", "dist"].includes(name)) continue;
+    if (["node_modules", ".git", ".wrangler", ".data", "test", "dist"].includes(name)) continue;
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
     else if (/\.(js|jsx|mjs|json|jsonc|ya?ml|toml)$/.test(name) || name === "Dockerfile") out.push(p);
@@ -24,11 +24,6 @@ describe("repo hygiene", () => {
     const keyLog = src.filter((f) => /console\.(log|warn|error)\([^)]*key\.slice/i.test(readFileSync(f, "utf8"))
       || /\[Key: \$\{keyShort\}/.test(readFileSync(f, "utf8")));
     expect(keyLog).toEqual([]);
-  });
-
-  it("modul utama Worker hanya export default (workerd menolak export bernama non-handler)", () => {
-    const src = readFileSync("src/index.js", "utf8");
-    expect(src.match(/^export (?!default)/gm)).toBeNull();
   });
 
   it("tidak ada secret runner yang ter-hardcode", () => {
@@ -53,28 +48,27 @@ describe("repo hygiene", () => {
     expect(y).toMatch(/RUNNER_SECRET:\s*\$\{\{\s*secrets\.RUNNER_SECRET\s*\}\}/);
   });
 
-  it("deploy hanya jalan setelah test lulus", () => {
+  it("CI workflow menjalankan npm test", () => {
     const y = readFileSync(".github/workflows/deploy.yml", "utf8");
     expect(y).toMatch(/npm test/);
-    expect(y).toMatch(/needs:\s*test/);
+    expect(y).not.toMatch(/wrangler/);
   });
 
-  it("deploy menyebar RUNNER_SECRET ke Worker sebelum kode baru live, dan tes dulu", () => {
-    const y = readFileSync(".github/workflows/deploy.yml", "utf8");
-    const cf = y.indexOf("wrangler secret put RUNNER_SECRET");
-    expect(cf).toBeGreaterThan(-1);
-    expect(cf).toBeLessThan(y.indexOf("npx wrangler deploy"));
-    expect(y).toMatch(/needs:\s*test/);
+  it("konfigurasi native valid dan tidak ada dependensi wrangler", () => {
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+    expect(pkg.devDependencies?.wrangler).toBeUndefined();
+    expect(pkg.dependencies?.wrangler).toBeUndefined();
+    const cfg = JSON.parse(readFileSync("config.json", "utf8"));
+    expect(cfg.AI_PROVIDERS).toBeTruthy();
+    expect(cfg.AI_PROVIDERS).not.toContain("workersai");
+    expect(cfg.GEMINI_SYSTEM_PERSONA).toMatch(/cocoa/);
+    expect(cfg.ALTARE_GATEWAY_URL).toBeUndefined();
   });
 
-  it("Worker bot ini terpisah dari bot lama (nama & resource sendiri)", () => {
-    const w = readFileSync("wrangler.jsonc", "utf8");
-    expect(w).toMatch(/"name":\s*"kokoa-altare"/);
-    expect(w).not.toMatch(/"tg-bot-db"|"kokoa-memory"|ec0cd1d6be33497094d4c40ac8ac600f/);
-  });
-
-  it("web UI sudah tidak dibundel", () => {
-    const w = readFileSync("wrangler.jsonc", "utf8");
-    expect(w).not.toMatch(/"assets"/);
+  it("src/ dan server/ bersih dari referensi runtime serverless lama", () => {
+    const code = files.filter((f) => f.startsWith("src/") || f.startsWith("server/"));
+    const forbidden = /\b(HF_SPACES_URL|VERCEL_AGENT_URL|ALTARE_GATEWAY_URL|ALTARE_AGENT_URL|IS_SPACES|VECTORIZE)\b/;
+    const offenders = code.filter((f) => forbidden.test(readFileSync(f, "utf8")));
+    expect(offenders).toEqual([]);
   });
 });

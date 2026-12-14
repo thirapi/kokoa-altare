@@ -1,8 +1,9 @@
-// Pengganti binding Cloudflare untuk host Altare, di atas SQLite (node:sqlite, Node >= 22.13).
-// D1 memang SQLite, jadi schema.sql dan semua kueri di src/db/index.js dipakai apa adanya.
-//   createD1(db) -> { prepare(sql).bind(...).first/all/run, batch([...]) }  (subset yang dipakai)
-//   createKV(db) -> { get, put(k, v, { expirationTtl }), delete }        (subset yang dipakai)
+// Binding SQLite lokal untuk server Altare (node:sqlite, Node >= 22.13).
+//   createD1(db) -> { prepare(sql).bind(...).first/all/run, batch([...]) }
+//   createKV(db) -> { get, put(k, v, { expirationTtl }), delete, sweep }
 import { DatabaseSync } from "node:sqlite";
+
+const MAX_STMT_CACHE = 128;
 
 export function openDatabase(path) {
   const db = new DatabaseSync(path);
@@ -11,7 +12,7 @@ export function openDatabase(path) {
   return db;
 }
 
-// node:sqlite hanya menerima null/number/bigint/string/Uint8Array. D1 lebih longgar.
+// node:sqlite hanya menerima null/number/bigint/string/Uint8Array.
 function toSqlValue(v) {
   if (v === undefined || v === null) return null;
   if (typeof v === "boolean") return v ? 1 : 0;
@@ -21,8 +22,8 @@ function toSqlValue(v) {
   return JSON.stringify(v);
 }
 
-function makeStatement(db, sql, params = []) {
-  const prepared = () => db.prepare(sql);
+function makeStatement(getPrepared, sql, params = []) {
+  const prepared = () => getPrepared(sql);
   const meta = (info = {}) => ({
     changes: Number(info.changes ?? 0),
     last_row_id: Number(info.lastInsertRowid ?? 0),
@@ -30,7 +31,7 @@ function makeStatement(db, sql, params = []) {
   return {
     sql,
     params,
-    bind: (...args) => makeStatement(db, sql, args.map(toSqlValue)),
+    bind: (...args) => makeStatement(getPrepared, sql, args.map(toSqlValue)),
     async first(column) {
       const row = prepared().get(...params);
       if (row === undefined) return null;
@@ -41,7 +42,7 @@ function makeStatement(db, sql, params = []) {
       return { results: rows, success: true, meta: { changes: 0 } };
     },
     async run() {
-      // Kueri dengan RETURNING menghasilkan baris; D1 tetap mengembalikannya di results.
+      // Kueri dengan RETURNING menghasilkan baris; kembalikan di results.
       if (/\breturning\b/i.test(sql)) {
         const rows = prepared().all(...params).map((r) => ({ ...r }));
         return { results: rows, success: true, meta: { changes: rows.length } };
@@ -61,9 +62,22 @@ function makeStatement(db, sql, params = []) {
 }
 
 export function createD1(db) {
+  const stmtCache = new Map();
+  const getPrepared = (sql) => {
+    let stmt = stmtCache.get(sql);
+    if (stmt) return stmt;
+    stmt = db.prepare(sql);
+    if (stmtCache.size >= MAX_STMT_CACHE) {
+      const oldestKey = stmtCache.keys().next().value;
+      stmtCache.delete(oldestKey);
+    }
+    stmtCache.set(sql, stmt);
+    return stmt;
+  };
+
   return {
-    prepare: (sql) => makeStatement(db, sql),
-    // D1 batch = satu transaksi; gagal satu, semua dibatalkan.
+    prepare: (sql) => makeStatement(getPrepared, sql),
+    // batch = satu transaksi; gagal satu, semua dibatalkan.
     async batch(statements) {
       db.exec("BEGIN");
       try {
@@ -79,6 +93,7 @@ export function createD1(db) {
       db.exec(sql);
       return { count: 0, duration: 0 };
     },
+    _stmtCacheSize: () => stmtCache.size,
   };
 }
 

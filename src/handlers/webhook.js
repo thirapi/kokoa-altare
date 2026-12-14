@@ -1,4 +1,4 @@
-import { RATE_LIMIT_SECONDS } from "../config.js";
+import { MAX_HISTORY, RATE_LIMIT_SECONDS } from "../config.js";
 import { sendTelegramMessage } from "../services/telegram.js";
 import { processMessage } from "./message.js";
 import { checkGeminiQuota } from "../services/gemini.js";
@@ -144,13 +144,7 @@ export async function handleWebhook(request, env, ctx) {
       const approvalId = normalizedText.slice(sepIdx + 1).trim();
       ctx.waitUntil((async () => {
         const { loadApproval, saveApproval } = await import("../agent/approval.js");
-        // KV eventually-consistent: snapshot yang baru disimpan bisa belum
-        // terbaca (hingga ~60 detik). Retry dulu sebelum vonis kedaluwarsa.
-        let approval = await loadApproval(env, approvalId);
-        for (let i = 0; i < 2 && !approval; i++) {
-          await new Promise(r => setTimeout(r, 3000));
-          approval = await loadApproval(env, approvalId);
-        }
+        const approval = await loadApproval(env, approvalId);
         if (!approval || !approval.snapshot) {
           await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "approval-nya udah kedaluwarsa wkwk (berlaku 1 jam). kirim ulang aja perintahnya");
           return;
@@ -197,60 +191,17 @@ export async function handleWebhook(request, env, ctx) {
           grantedKey: decision === "approve" ? snap.pending?.key : null,
           deniedKey: decision === "deny" ? snap.pending?.key : null,
         };
-        let lockHandedOff = false; // true = lock dilepas oleh pengantar hasil Spaces
         try {
-          // Lanjut di runtime HTTP tempat tugas itu mulai (Altare/Vercel).
-          const httpRuntimeUrl = snap.runtime === "altare" ? env.ALTARE_AGENT_URL
-            : snap.runtime === "vercel" ? env.VERCEL_AGENT_URL : null;
-          if (httpRuntimeUrl) {
-            const { runnerAuthHeaders } = await import("../utils/auth.js");
-            const { pickForwardedConfig, pickForwardedSecrets } = await import("../agent/detached-env.js");
-            if (await env.CHAT_HISTORY.get(`hdl:${chatId}`)) await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
-            const r = await fetch(httpRuntimeUrl, {
-              method: "POST",
-              headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
-              body: JSON.stringify({
-                chatId: String(snap.chatId || chatId), workerUrl: env.WORKER_URL || new URL(request.url).origin,
-                config: pickForwardedConfig(env), secrets: pickForwardedSecrets(env),
-                resume: { approvalId, decision, snapshot: snap },
-              }),
-              signal: AbortSignal.timeout(20000),
-            });
-            if (r.status !== 202) throw new Error(`${snap.runtime} resume HTTP ${r.status}`);
-            lockHandedOff = true; // dilepas saat /api/agent-result mengantar hasil
-            const { markRemoteJobStarted } = await import("../db/index.js");
-            await markRemoteJobStarted(env, chatId, snap.runtime, snap.userPrompt || "(lanjutan setelah approval)");
-            return;
-          }
-          if (snap.runtime === "spaces" && env.HF_SPACES_URL) {
-            const { runnerAuthHeaders } = await import("../utils/auth.js");
-            const r = await fetch(`${env.HF_SPACES_URL}/api/resume`, {
-              method: "POST",
-              headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
-              body: JSON.stringify({ approvalId, decision, snapshot: snap }),
-              signal: AbortSignal.timeout(15000),
-            });
-            if (!r.ok) throw new Error(`Spaces resume HTTP ${r.status}`);
-            // Daftarkan sebagai pending agar poll/cron mengambil hasilnya (koneksi
-            // Spaces -> Worker tidak bisa diandalkan). Lock dilepas saat hasil diantar.
-            const { addPendingSpace } = await import("../db/index.js");
-            await addPendingSpace(env, chatId);
-            lockHandedOff = true;
-            await env.CHAT_HISTORY.delete(`callback_done:${chatId}`).catch(() => {});
-            await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
-            const { pollSpacesResult } = await import("../services/spaces-poll.js");
-            await pollSpacesResult(env, chatId, null);
-            return;
-          }
           const { runAgentLoop, buildProviderConfigs } = await import("./message.js");
           const providerConfigs = await buildProviderConfigs(env);
           const result = await runAgentLoop(
             snap.contents, env, String(snap.chatId || chatId), snap.userPrompt || "",
             providerConfigs, [], Date.now(),
-            { runtime: "worker", resume }
+            { runtime: "altare", resume }
           );
           const { addHistory, trimHistory } = await import("../db/index.js");
           const { markdownToRichHtml } = await import("../utils/formatter.js");
+          const maxHistory = Number(env.MAX_HISTORY) > 0 ? Number(env.MAX_HISTORY) : MAX_HISTORY;
           const fullContents = result.contents || snap.contents;
           const newContent = fullContents.slice(snap.historyLen || 0);
           if (newContent.length > 0) {
@@ -259,7 +210,7 @@ export async function handleWebhook(request, env, ctx) {
               parts: (c.parts || []).map(p => p.inline_data ? { text: `[Media: ${p.inline_data.mime_type}]` } : p),
             }));
             await addHistory(env, String(snap.chatId || chatId), cleaned);
-            await trimHistory(env, String(snap.chatId || chatId), 10);
+            await trimHistory(env, String(snap.chatId || chatId), maxHistory);
           }
           if (result.escalationTriggered) {
             await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "tugas ini butuh akses sistem yang lebih dalam. aku kerjakan di GitHub Actions ya...");
@@ -273,7 +224,7 @@ export async function handleWebhook(request, env, ctx) {
           console.error("[Approval] Resume failed:", e);
           await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "yah gagal lanjutin tugasnya... coba kirim ulang ya!");
         } finally {
-          if (!lockHandedOff) await releaseChatLock(env, chatId);
+          await releaseChatLock(env, chatId);
         }
       })());
       await markUpdateSeen(env, chatId, updateId);
@@ -402,9 +353,9 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
-    // /retry: ulangi tugas terakhir (prompt teks terakhir yang dikirim ke runtime jarak jauh).
+    // /retry: ulangi tugas terakhir (prompt teks terakhir).
     if (normalizedText === "/retry") {
-      const last = await env.CHAT_HISTORY.get(`spaces_prompt:${chatId}`);
+      const last = await env.CHAT_HISTORY.get(`last_prompt:${chatId}`);
       if (!last) {
         ctx.waitUntil(sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "ga ada tugas terakhir yang bisa diulang wkwk"));
         return new Response("OK", { status: 200 });

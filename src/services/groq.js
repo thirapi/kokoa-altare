@@ -1,10 +1,10 @@
 import { providerTimeoutMs } from "./openai-compat.js";
 import { relevantMemoriesBlock } from "../agent/semantic-memory.js";
 import { INJECTION_GUARD_PROMPT } from "../agent/injection.js";
-import { githubTools, spacesTools, trelloTools } from "../tools/definitions.js";
+import { githubTools, trelloTools } from "../tools/definitions.js";
 import { compactWithEvicted, evictedToText, buildSummaryMessage, buildEvictedNoteMessage } from "../agent/compaction.js";
 import { withNetworkRetry } from "../utils/net.js";
-import { detectScope, buildScopeBanner, scopedRepoLabel, isRepoTool, recentUserTexts } from "../agent/scope.js";
+import { detectScope, isRepoTool, recentUserTexts } from "../agent/scope.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
 import { getRecentMemories } from "../db/index.js";
@@ -44,7 +44,6 @@ function buildTools(source) {
 }
 
 const openAITools = [...buildTools(githubTools), ...buildTools(trelloTools)];
-const spacesAITools = buildTools(spacesTools);
 
 const ESSENTIAL_TOOLS = [
   'remember', 'recall', 'recallAll', 'forget',
@@ -93,51 +92,31 @@ const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',
   'repository', 'file', 'commit', 'code', 'branch', 'merge',
   'workflow', 'deploy', 'clone', 'push', 'pull', 'git'];
 
-const SPACES_TOOLS = [
-  'cloneRepo', 'readLocalFile', 'listLocalDir', 'grepLocalFiles', 'runCommand',
-];
-
-const SPACES_KEYWORDS = ['clone', 'test', 'build', 'lint', 'grep', 'local', 'shell',
-  'command', 'run', 'npm', 'node', 'compile', 'execute', 'terminal'];
-
-function extractLatestUserText(contents) {
-  for (let i = contents.length - 1; i >= 0; i--) {
-    if (contents[i].role === 'user') {
-      return contents[i].parts.filter(p => p.text).map(p => p.text).join(' ');
-    }
-  }
-  return '';
-}
-
-export function selectTools(text, isSpaces, historyTexts = []) {
+export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = []) {
+  const historyTexts = Array.isArray(historyTextsOrFlag)
+    ? historyTextsOrFlag
+    : (Array.isArray(maybeHistoryTexts) ? maybeHistoryTexts : []);
   const lower = String(text || '').toLowerCase();
   // Scope ikut menentukan: keyword sering lolos untuk tugas repo
   // (mis. "init project go di thirapi/htmx" tanpa kata github/clone),
   // dan fallback buta justru mengirim SEMUA tools (~6500 token) → 413.
   const scope = detectScope(lower, historyTexts);
   const needsGithub = GITHUB_KEYWORDS.some(kw => lower.includes(kw)) || scope !== 'general';
-  const needsSpaces = isSpaces && (SPACES_KEYWORDS.some(kw => lower.includes(kw)) || scope !== 'general');
   const needsTrello = TRELLO_KEYWORDS.some(kw => lower.includes(kw));
   // Tool media (~1300 token) hanya dikirim bila relevan — tugas repo murni
   // tidak butuh kirim foto/audio. Scope umum selalu dapat (kasus lagu/gambar);
   // scope lanjutan hanya bila riwayat menyebut media; scope repo hanya bila
   // ada kata kunci media eksplisit.
-  const histText = (historyTexts || []).join(' ').toLowerCase();
+  const histText = historyTexts.join(' ').toLowerCase();
   const needsMedia = MEDIA_KEYWORDS.some(kw => lower.includes(kw))
     || scope === 'general'
     || (scope === 'continue' && MEDIA_KEYWORDS.some(kw => histText.includes(kw)));
-  let toolList = openAITools;
-  // Spaces: local tools (cloneRepo dkk) selalu diiklankan system prompt,
-  // jadi WAJIB selalu dikirim saat dibutuhkan. Kalau tidak, Groq reject dengan 400
-  // "attempted to call tool which was not in request.tools".
-  if (needsSpaces) toolList = [...toolList, ...spacesAITools];
 
-  return toolList.filter(tool => {
+  return openAITools.filter(tool => {
     const name = tool.function.name;
     if (GROQ_DROPPED_TOOLS.has(name)) return false;
     if (ESSENTIAL_TOOLS.includes(name)) return true;
     if (needsGithub && GITHUB_TOOLS.includes(name)) return true;
-    if (needsSpaces && SPACES_TOOLS.includes(name)) return true;
     if (needsTrello && TRELLO_TOOLS.includes(name)) return true;
     if (needsMedia && MEDIA_TOOLS.includes(name)) return true;
     return false;
@@ -202,49 +181,6 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     "musik gratis/cc -> `freeMusicSearch` lalu kirim downloadUrl-nya via `sendAudio` full + sebut artisnya. " +
     "kalo user reply pesan orang dan minta info/impression tentang dia -> `inspectTelegramUser` pakai user_id dari konteks reply, lalu sampaikan nama/username/bio + kirim foto profilnya via `sendPhoto` (imageUrl = photoFileId).";
 
-  const spacesHint =
-    "Kamu jalan di dedicated server dengan akses PENUH:\n" +
-    "- Local: cloneRepo, readLocalFile, listLocalDir, grepLocalFiles, runCommand\n" +
-    "- GitHub API: createOrUpdateFile, createPullRequest, createBranch, dll (lengkap)\n" +
-    "- Web: webSearch, webFetch\n\n" +
-    "ALUR KERJA YANG BENAR:\n" +
-    "1. cloneRepo('owner/repo') — clone ke filesistem lokal\n" +
-    "2. listLocalDir / readLocalFile / grepLocalFiles — eksplorasi & baca kode\n" +
-    "3. runCommand — jalankan build/test/lint untuk verifikasi\n" +
-    "4. createBranch — bikin branch baru untuk perubahan\n" +
-    "5. createOrUpdateFile — push perubahan ke GitHub (sha otomatis)\n" +
-    "6. createPullRequest — buat PR dari branch tersebut\n\n" +
-    "`triggerDeveloperWorkflow` HANYA untuk tugas yang butuh >4 menit atau environment spesifik (deploy, Docker build, dll).";
-
-  const planningHint =
-    "kalo ada perintah yang ribet (bikin fitur, analisis besar, dll), " +
-    "mending bikin rencana dulu pake `createTaskPlan`. nanti kerjain step by step, " +
-    "update status pake `updateTaskStatus` tiap selesai.";
-
-  const memoryHint =
-    "kalo pengguna ngasih info penting (nama, kesukaan, project, dll), simpen pake `remember`. " +
-    "nanti kalo perlu tinggal pake `recall` atau `recallAll`.";
-
-  const reminderHint =
-    "kalo pengguna minta diingetin sesuatu, pake `setReminder`. nanti bakal dikirim otomatis.";
-
-  const approvalHint =
-    "PENTING — EKSEKUSI SETELAH APPROVAL: " +
-    "kalo kamu sudah presentasi rencana/langkah ke user, dan user merespons dengan persetujuan " +
-    "(seperti: 'oke', 'setuju', 'lanjut', 'bisa', 'ya', 'fix it', 'benahi', 'kerjakan'), " +
-    "LANGSUNG EKSEKUSI tanpa tanya opsi lagi. " +
-    "Jangan ulangi pertanyaan klarifikasi yang sudah dijawab di history percakapan.";
-
-  // Inject active workspace so AI knows which repo is currently cloned.
-  // Repo context hanya berlaku untuk tugas kode — pesan umum mengabaikannya (anti context bleed).
-  const currentRepoName = env.CURRENT_REPO || '';
-  const hasRepoContext = !!(currentRepoName || env.__WORKSPACE);
-  const repoContext = currentRepoName
-    ? scopedRepoLabel(currentRepoName)
-    : '';
-  const scopeBanner = env.IS_SPACES
-    ? buildScopeBanner(scope, hasRepoContext)
-    : null;
   // Scope umum: cabut SEMUA konteks repo/code dari system prompt (bukan cuma imbauan).
   // Model terbukti tetap menyeret topik repo lama ke jawaban hanya karena blok ini ada di konteks.
   const isGeneralScope = scope === 'general';
@@ -253,9 +189,6 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     "- kerjakan langsung permintaan user (cari info/gambar/lagu, jawab pertanyaan)\n" +
     "- kamu bisa akses web search dan memory";
   const modeBanner = env.AGENT_MODE === 'plan' ? planModeBanner() : null;
-  const workspaceContext = env.__WORKSPACE
-    ? `[Workspace aktif: repo (${currentRepoName || 'unknown'}) sudah ter-clone di ${env.__WORKSPACE}. Gunakan path ini untuk readLocalFile/listLocalDir/grepLocalFiles/runCommand tanpa perlu cloneRepo lagi.]`
-    : `[Workspace: belum ada repo yang ter-clone. Panggil cloneRepo(repo) dulu sebelum membaca file lokal.]`;
 
   const wibTime = new Date().toLocaleString("id-ID", {
     timeZone: "Asia/Jakarta",
@@ -281,14 +214,32 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     ? "[Memori terbaru:]\n" + memories.map(m => `- ${m.key}: ${String(m.value).slice(0, 250)}`).join("\n") + "\n(ada " + (memories.length) + " memori terbaru ditampilkan. panggil recallAll untuk lihat semua)"
     : "";
 
+  const planningHint =
+    "kalo ada perintah yang ribet (bikin fitur, analisis besar, dll), " +
+    "mending bikin rencana dulu pake `createTaskPlan`. nanti kerjain step by step, " +
+    "update status pake `updateTaskStatus` tiap selesai.";
+
+  const memoryHint =
+    "kalo pengguna ngasih info penting (nama, kesukaan, project, dll), simpen pake `remember`. " +
+    "nanti kalo perlu tinggal pake `recall` atau `recallAll`.";
+
+  const reminderHint =
+    "kalo pengguna minta diingetin sesuatu, pake `setReminder`. nanti bakal dikirim otomatis.";
+
+  const approvalHint =
+    "PENTING — EKSEKUSI SETELAH APPROVAL: " +
+    "kalo kamu sudah presentasi rencana/langkah ke user, dan user merespons dengan persetujuan " +
+    "(seperti: 'oke', 'setuju', 'lanjut', 'bisa', 'ya', 'fix it', 'benahi', 'kerjakan'), " +
+    "LANGSUNG EKSEKUSI tanpa tanya opsi lagi. " +
+    "Jangan ulangi pertanyaan klarifikasi yang sudah dijawab di history percakapan.";
+
   const limitsContext =
     "[batasan lingkungan:]\n" +
-    "- kamu jalan di dedicated server, waktu eksekusi sampe 4 menit\n" +
-    "- kamu bisa clone repo, baca file, grep, jalanin shell command langsung\n" +
-    "- kamu punya akses FULL GitHub API (createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
+    "- kamu jalan di server native Altare (waktu eksekusi sampai 10 menit)\n" +
+    "- kamu punya akses FULL GitHub API (getFileContent, createOrUpdateFile, createPullRequest, createBranch, dll)\n" +
     "- kamu bisa akses web search dan memory\n" +
-    "- GHA (`triggerDeveloperWorkflow`) khusus untuk yg butuh >4 menit atau environment khusus\n" +
-    "- kalo tugasnya simple — kerjain langsung pake tool yang ada";
+    "- untuk clone repo lokal, baca banyak file sekaligus, atau menjalankan perintah shell/test -> delegasikan ke GitHub Actions via `triggerDeveloperWorkflow`\n" +
+    "- kalo tugasnya simple (baca/edit 1-2 file, bikin issue, review PR) — kerjain langsung pake tool GitHub API";
 
   const contextHint =
     "PENTING — KONTEKS PERCAKAPAN: " +
@@ -300,7 +251,7 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
   const executionHint =
     "PENTING — EKSEKUSI VIA TOOL: " +
     "tugas coding (init project, bikin fitur, perbaiki bug, push/commit ke repo) WAJIB kamu eksekusi pakai tool yang tersedia — " +
-    "pakai cloneRepo/runCommand/tool GitHub API kalo ada, kalo tidak ada DELEGASIKAN via `triggerDeveloperWorkflow`. " +
+    "pakai tool GitHub API kalo cukup 1-2 file, atau DELEGASIKAN via `triggerDeveloperWorkflow` untuk clone repo/multi-file/test/commit. " +
     "jangan menolak dengan alasan tidak ada akses terminal atau git, dan jangan mengganti eksekusi dengan menempel kode untuk dicopas user. " +
     "kegagalan yang tercatat di history/memori adalah kejadian LAMA — kondisi infra bisa sudah berubah, jadi selalu coba eksekusi dulu dan hanya simpulkan gagal kalau tool benar-benar mengembalikan error SEKARANG.";
 
@@ -323,15 +274,11 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     systemInstruction,
     memoryContext,
     relevantMemoriesBlock(env.__RELEVANT_MEMORIES),
-    (env.IS_SPACES && !isGeneralScope) ? repoContext : null,
-    (env.IS_SPACES && !isGeneralScope) ? workspaceContext : null,
-    scopeBanner,
     skillsBlock || null,
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
     webToolHint,
     trelloHint,
-    (env.IS_SPACES && !isGeneralScope) ? spacesHint : null,
     contextHint,
     isGeneralScope ? null : executionHint,
     isGeneralScope ? null : planningHint,
@@ -504,7 +451,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
   const systemMessage = await buildSystemMessage(env, chatId, scope, skillsBlock);
   const messages = convertContentsToMessages(contents);
 
-  let tools = selectTools(userText, env.IS_SPACES, recentUserTexts(contents, 4));
+  let tools = selectTools(userText, recentUserTexts(contents, 4));
   // Mode umum: sembunyikan tool repo/file agar model tidak nyasar ke repo aktif
   if (scope === 'general') {
     tools = tools.filter(tool => !isRepoTool(tool.function.name));

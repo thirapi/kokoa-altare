@@ -35,7 +35,6 @@ const CONTINUE_SIGNALS = [
 
 // Tool yang hanya relevan untuk tugas repo/code. Disembunyikan saat mode umum.
 const REPO_TOOLS = new Set([
-  'cloneRepo', 'readLocalFile', 'listLocalDir', 'grepLocalFiles', 'runCommand',
   'listGitHubIssues', 'getPRDiff', 'createGitHubIssue', 'getFileContent',
   'createOrUpdateFile', 'createBranch', 'createPullRequest', 'mergePullRequest',
   'addLabels', 'assignUser', 'createIssueComment', 'updateIssueState', 'updatePRState',

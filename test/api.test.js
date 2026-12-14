@@ -8,25 +8,19 @@ vi.mock("../src/db/index.js", () => ({
   addHistory: vi.fn(), trimHistory: vi.fn(),
 }));
 
-vi.mock("../src/services/spaces-poll.js", () => ({ handleSpacesResult: vi.fn(async () => ({ retryable: false })) }));
 vi.mock("../src/handlers/message.js", () => ({ processMessage: vi.fn(async () => {}) }));
 
 import * as db from "../src/db/index.js";
-import { handleSpacesResult } from "../src/services/spaces-poll.js";
-import { processMessage } from "../src/handlers/message.js";
 import { handleAPI } from "../src/handlers/api.js";
 import worker from "../src/index.js";
 import { baseEnv, fakeCtx, req, bearer } from "./helpers.js";
 
 const PROTECTED = [
-  ["POST", "/api/agent-result"],
   ["POST", "/api/runner-callback"],
   ["GET", "/api/context/abc"],
   ["PUT", "/api/context/abc"],
   ["POST", "/api/memory"],
   ["GET", "/api/memory/1/key"],
-  ["POST", "/api/ai-proxy/v1beta/models"],
-  ["POST", "/api/telegram-proxy/sendMessage"],
   ["GET", "/api/history/123"],
 ];
 
@@ -57,19 +51,17 @@ describe("auth semua endpoint /api/*", () => {
     expect(res.status).toBe(401);
   });
 
-  it("menolak semuanya bila RUNNER_SECRET belum diset di Worker", async () => {
+  it("menolak semuanya bila RUNNER_SECRET belum diset", async () => {
     const env = baseEnv({ RUNNER_SECRET: undefined });
     const res = await handleAPI(req("/api/history/1", { auth: "Bearer " }), env, fakeCtx());
     expect(res.status).toBe(401);
   });
 
-  it("/api/spaces-callback sudah dihapus (Spaces tidak lagi memanggilnya)", async () => {
-    expect((await call("/api/spaces-callback", { method: "POST", auth: bearer(), body: { chatId: "1" } })).status).toBe(404);
-  });
-
-  it("endpoint tak dikenal (termasuk web-chat lama) -> 404 untuk pemegang token, 401 untuk publik", async () => {
-    expect((await call("/api/web-chat/send", { method: "POST", body: { message: "hi" } })).status).toBe(401);
-    expect((await call("/api/web-chat/send", { method: "POST", auth: bearer(), body: { message: "hi" } })).status).toBe(404);
+  it("endpoint serverless lama sudah dihapus (404 untuk pemegang token, 401 untuk publik)", async () => {
+    for (const p of ["/api/agent-result", "/api/ai-proxy/x", "/api/telegram-proxy/sendMessage", "/api/spaces-callback", "/api/web-chat/send"]) {
+      expect((await call(p, { method: "POST", body: {} })).status).toBe(401);
+      expect((await call(p, { method: "POST", auth: bearer(), body: {} })).status).toBe(404);
+    }
   });
 });
 
@@ -92,22 +84,6 @@ describe("/api/runner-callback", () => {
   });
 });
 
-describe("/api/ai-proxy", () => {
-  it("menolak host di luar allowlist", async () => {
-    const res = await call("/api/ai-proxy/x", { method: "POST", auth: bearer(), headers: { "x-target-host": "169.254.169.254" }, body: {} });
-    expect(res.status).toBe(403);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("meneruskan query string ke host AI yang diizinkan", async () => {
-    const res = await call("/api/ai-proxy/v1beta/models/m:generateContent?key=K", {
-      method: "POST", auth: bearer(), headers: { "x-target-host": "generativelanguage.googleapis.com" }, body: { a: 1 },
-    });
-    expect(res.status).toBe(200);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://generativelanguage.googleapis.com/v1beta/models/m:generateContent?key=K");
-  });
-});
-
 describe("/api/context (GHA runner)", () => {
   it("mengembalikan & mengonsumsi context", async () => {
     const res = await call("/api/context/ctx1", { auth: bearer() });
@@ -118,7 +94,7 @@ describe("/api/context (GHA runner)", () => {
 });
 
 describe("router utama (src/index.js)", () => {
-  it("GET / tidak lagi menyajikan web UI", async () => {
+  it("GET / tidak menyajikan web UI", async () => {
     const res = await worker.fetch(req("/"), baseEnv(), fakeCtx());
     expect(res.status).toBe(405);
   });
@@ -126,41 +102,5 @@ describe("router utama (src/index.js)", () => {
   it("/api/* diarahkan ke handleAPI", async () => {
     const res = await worker.fetch(req("/api/health"), baseEnv(), fakeCtx());
     expect(res.status).toBe(200);
-  });
-});
-
-describe("/api/agent-result (hasil dari Vercel)", () => {
-  const post = (env, body) => handleAPI(req("/api/agent-result", { method: "POST", auth: bearer(), body }), env, ctxRef.ctx);
-  const ctxRef = {};
-  beforeEach(() => { ctxRef.ctx = fakeCtx(); });
-
-  it("mengantar hasil lewat jalur yang sama dengan Spaces (source=vercel)", async () => {
-    const env = baseEnv();
-    const res = await post(env, { chatId: 7, data: { finalText: "halo", progressMsgId: "55" } });
-    expect(res.status).toBe(200);
-    await ctxRef.ctx.flush();
-    expect(handleSpacesResult).toHaveBeenCalledWith(env, "7", { finalText: "halo", progressMsgId: "55" }, "55",
-      { source: "vercel", fallbackOnRetryable: false });
-  });
-
-  it("pengiriman ganda (retry Vercel) hanya diproses sekali", async () => {
-    const env = baseEnv();
-    await post(env, { chatId: 7, data: { finalText: "a" } });
-    await post(env, { chatId: 7, data: { finalText: "a" } });
-    await ctxRef.ctx.flush();
-    expect(handleSpacesResult).toHaveBeenCalledTimes(1);
-  });
-
-  it("gagal jaringan & prompt tersimpan -> dikerjakan ulang di Worker", async () => {
-    const env = baseEnv();
-    await env.CHAT_HISTORY.put("spaces_prompt:7", "cek repo x");
-    handleSpacesResult.mockResolvedValueOnce({ retryable: true });
-    await post(env, { chatId: 7, data: { error: "fetch failed" } });
-    await ctxRef.ctx.flush();
-    expect(processMessage).toHaveBeenCalledWith({ chat: { id: "7" }, text: "cek repo x" }, env, { forceRuntime: "worker" });
-  });
-
-  it("validasi body", async () => {
-    expect((await post(baseEnv(), { data: {} })).status).toBe(400);
   });
 });

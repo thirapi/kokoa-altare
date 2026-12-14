@@ -108,15 +108,11 @@ describe("registry", () => {
     expect(validateToolArgs("toolPalsu", {}).valid).toBe(false);
   });
 
-  it("tool Spaces tidak ditawarkan ke Worker", () => {
-    const worker = getToolsForMode(false).map((t) => t.name);
-    const spaces = getToolsForMode(true).map((t) => t.name);
-    expect(worker).not.toContain("runCommand");
-    expect(spaces).toContain("runCommand");
-  });
-
-  it("mode plan hanya tool baca", () => {
-    expect(getToolsForMode(true, true).every((t) => isReadOnlyTool(t.name))).toBe(true);
+  it("mode plan hanya tool baca dan tanpa tool Spaces", () => {
+    const all = getToolsForMode(false).map((t) => t.name);
+    expect(all).not.toContain("runCommand");
+    expect(all).toContain("getFileContent");
+    expect(getToolsForMode(true).every((t) => isReadOnlyTool(t.name))).toBe(true);
     expect(isReadOnlyTool("toolPalsu")).toBe(false);
   });
 });

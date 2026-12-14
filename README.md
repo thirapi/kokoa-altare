@@ -1,52 +1,30 @@
 # kokoa-altare
 
-AI processor untuk Telegram bot. Menerima request dari Cloudflare Worker, menjalankan agent loop dengan Gemini/Groq, dan mengembalikan hasil.
+Bot Telegram Cocoa yang berjalan secara **native di server Altare** (Node.js 22 + SQLite lokal). Setup & operasional lengkap: [`docs/ALTARE.md`](docs/ALTARE.md).
 
-> **kokoa-altare**: bot Cocoa mandiri (terpisah dari `kokoa-agent`) yang menjalankan tugas
-> panjang di server Altare. Setup & operasional: [`docs/ALTARE.md`](docs/ALTARE.md).
+## Arsitektur ringkas
 
-## Setup secret
-
-Repo & Space ini publik, jadi **semua** secret hanya boleh lewat env.
-
-`RUNNER_SECRET` (acak, min 16 karakter) diset di GitHub Secrets **dan** Vercel;
-workflow deploy menyebarkannya otomatis ke Cloudflare Worker & HF Space:
-
-```bash
-S=$(openssl rand -hex 32)
-gh secret set RUNNER_SECRET --body "$S"
-printf %s "$S" | npx vercel env add RUNNER_SECRET production --force
-npx vercel deploy --prod   # env Vercel baru terbaca setelah deploy ulang
-```
-
-Key provider (Gemini, Cerebras, dll) cukup ada di Cloudflare Worker: Worker meneruskannya
-ke Vercel per job lewat kanal ber-auth `RUNNER_SECRET`, jadi Vercel tidak perlu menyimpannya.
+- **Runtime utama**: `server/altare.js` (supervisord, Node 22, SQLite WAL di `/var/lib/kokoa-altare/kokoa.db`).
+- **Transport Telegram**: Long Polling (`server/telegram-polling.js`, default) yang otomatis membersihkan webhook lama saat startup, atau Webhook HTTP (`TELEGRAM_TRANSPORT=webhook`) bila memakai tunnel publik.
+- **Konfigurasi**: non-rahasia di `config.json` (persona, model, urutan provider); secret dan override env di `/etc/kokoa-altare/env` (`chmod 600`).
+- **Tugas repo berat / shell**: didelegasikan ke GitHub Actions (`.github/workflows/kokoa-dev.yml`) lewat `triggerDeveloperWorkflow`, dengan callback ke endpoint `/api/runner-callback`.
 
 ## Provider AI
 
-Urutan dicoba sesuai `AI_PROVIDERS` (`wrangler.jsonc`); provider tanpa key dilewati.
+Urutan dicoba sesuai `AI_PROVIDERS` di `config.json`; provider tanpa key dilewati.
 
-| Provider | Cara aktifkan |
+| Provider | Env key |
 |---|---|
 | Gemini | `GEMINI_API_KEYS` |
-| Cerebras (~1 juta token/hari gratis) | `npx wrangler secret put CEREBRAS_API_KEY` (+ HF secret yang sama) |
+| Cerebras | `CEREBRAS_API_KEY` |
 | OpenRouter (model `:free`) | `OPENROUTER_API_KEY` |
 | Groq | `GROQ_API_KEY` + `GROQ_ENABLED=true` |
-| Cloudflare Workers AI (10rb neuron/hari) | otomatis di Worker (binding `AI`); di Spaces butuh `CF_ACCOUNT_ID` + `CF_AI_TOKEN` |
 
-Opsional tapi disarankan, verifikasi webhook Telegram:
-
-```bash
-TG_SECRET=$(openssl rand -hex 32)
-echo "$TG_SECRET" | npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
-  -d url=https://tg-bot.thirapi.workers.dev/ -d secret_token="$TG_SECRET"
-```
-
-## Test
+## Perintah lokal & deploy
 
 ```bash
-npm test
+npm test                     # unit test
+npm run altare               # jalankan server Altare lokal (butuh .env)
+npm run e2e                  # uji E2E dengan model AI asli (Telegram dicegat)
+npm run deploy:altare        # deploy ke server Altare via SSH
 ```
-
-Deploy (`.github/workflows/deploy.yml`) hanya jalan kalau test lulus.

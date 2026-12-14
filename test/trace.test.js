@@ -8,14 +8,43 @@ vi.mock("../src/services/search.js", () => ({
 vi.mock("../src/services/github.js", () => ({ callGitHubAPI: vi.fn(async () => "diff") }));
 
 import { fetchGeminiGenerate } from "../src/services/gemini.js";
-import { executeRemoteJob } from "../src/agent/remote-job.js";
+import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
+import { ApprovalPending } from "../src/agent/approval.js";
 import { createTracer, summarizeArgs, formatTrace, traceStatus } from "../src/agent/trace.js";
-import { SECRET } from "./helpers.js";
+import { fakeKV } from "./helpers.js";
 
 const model = (parts) => ({ candidates: [{ content: { role: "model", parts } }] });
-const platform = { RUNNER_SECRET: SECRET, GEMINI_MODELS: "m1,m2", AI_PROVIDERS: "gemini" };
-const job = (t) => ({ chatId: 3, userPrompt: t, currentContents: [{ role: "user", parts: [{ text: t }] }], historyLen: 0,
-  workerUrl: "https://w", secrets: { GEMINI_API_KEYS: "k", GITHUB_PAT_TOKEN: "g" } });
+
+function testEnv() {
+  const noopDB = {
+    prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }), first: async () => null, run: async () => ({ results: [] }) }) }),
+    batch: async () => [],
+  };
+  return {
+    GEMINI_API_KEYS: "k", GEMINI_MODELS: "m1,m2", AI_PROVIDERS: "gemini", GITHUB_PAT_TOKEN: "g",
+    CHAT_HISTORY: fakeKV(), DB: noopDB,
+  };
+}
+
+async function runLoop(prompt) {
+  const env = testEnv();
+  const tracer = createTracer();
+  const contents = [{ role: "user", parts: [{ text: prompt }] }];
+  const providers = await buildProviderConfigs(env);
+  try {
+    const res = await runAgentLoop(contents, env, "3", prompt, providers, [], Date.now(), {
+      runtime: "altare", tracer,
+      saveSnapshot: async () => {},
+      notifyApproval: async () => {},
+    });
+    return { ...res, error: null, runtime: "altare", prompt, trace: tracer.events };
+  } catch (e) {
+    if (e instanceof ApprovalPending) {
+      return { approval: { id: e.approvalId }, error: null, runtime: "altare", prompt, trace: tracer.events };
+    }
+    throw e;
+  }
+}
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -26,7 +55,7 @@ describe("tracer", () => {
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: { owner: "o", repo: "r", pull_number: 1 } } },
         { functionCall: { name: "mergePullRequest", args: { owner: "o", repo: "r", pull_number: 1 } } }]))
       .mockResolvedValueOnce(model([{ text: "aman" }, { functionCall: { name: "mergePullRequest", args: { owner: "o", repo: "r", pull_number: 1 } } }]));
-    const data = await executeRemoteJob(job("review pr 1 di o/r lalu merge"), platform);
+    const data = await runLoop("review pr 1 di o/r lalu merge");
     const kinds = data.trace.map((e) => `${e.kind}:${e.name}:${e.ok}`);
     expect(kinds[0]).toBe("llm:gemini/m1:false");
     expect(data.trace[0].error).toMatch(/503/);
@@ -35,13 +64,13 @@ describe("tracer", () => {
     expect(kinds).toContain("blocked:mergePullRequest:false");
     expect(kinds.at(-1)).toBe("approval:mergePullRequest:undefined");
     expect(data.trace.every((e, i, a) => i === 0 || e.t >= a[i - 1].t)).toBe(true);
-    expect(data).toMatchObject({ runtime: "vercel", prompt: "review pr 1 di o/r lalu merge" });
+    expect(data).toMatchObject({ runtime: "altare", prompt: "review pr 1 di o/r lalu merge" });
     expect(traceStatus(data)).toBe("approval");
   });
 
   it("error non-Error (reject tanpa pesan) tidak lagi crash '.includes'", async () => {
     fetchGeminiGenerate.mockRejectedValueOnce(undefined).mockResolvedValueOnce(model([{ text: "ok" }]));
-    const data = await executeRemoteJob(job("halo"), platform);
+    const data = await runLoop("halo");
     expect(data.error).toBeNull();
     expect(data.finalText).toBe("ok");
   });
@@ -56,8 +85,8 @@ describe("tracer", () => {
   it("formatTrace merender HTML aman", () => {
     const t = createTracer();
     t.add("tool", "webFetch", { ok: false, ms: 1200, error: "<script>" });
-    const html = formatTrace({ runtime: "vercel", status: "error", duration_ms: 3400, prompt: "cek <x>", events: JSON.stringify(t.events) });
-    expect(html).toContain("runtime: <b>vercel</b>");
+    const html = formatTrace({ runtime: "altare", status: "error", duration_ms: 3400, prompt: "cek <x>", events: JSON.stringify(t.events) });
+    expect(html).toContain("runtime: <b>altare</b>");
     expect(html).toContain("✗ <code>tool</code> webFetch — 1.2s · ⚠️ &lt;script&gt;");
     expect(html).not.toContain("<script>");
     expect(formatTrace(null)).toMatch(/belum ada/);

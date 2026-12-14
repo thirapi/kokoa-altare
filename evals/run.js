@@ -4,7 +4,6 @@
 import { appendFileSync, writeFileSync, readFileSync } from "fs";
 import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
 import { ApprovalPending } from "../src/agent/approval.js";
-import { buildDetachedEnv } from "../src/agent/detached-env.js";
 import { createTracer } from "../src/agent/trace.js";
 import { SCENARIOS } from "./scenarios.js";
 
@@ -19,8 +18,36 @@ const DEFAULT_FIXTURES = {
   recall: { value: null }, recallAll: { memories: [] }, getTaskPlan: { tasks: [] },
 };
 
+function memoryKV() {
+  const store = new Map();
+  return {
+    get: async (k) => (store.has(k) ? store.get(k) : null),
+    put: async (k, v, opts) => {
+      store.set(k, v);
+      if (opts?.expirationTtl) setTimeout(() => store.delete(k), opts.expirationTtl * 1000).unref?.();
+    },
+    delete: async (k) => { store.delete(k); },
+  };
+}
+
+const noopDB = {
+  prepare: () => ({
+    bind: () => ({ run: async () => ({ results: [] }), first: async () => null, all: async () => ({ results: [] }) }),
+  }),
+  batch: async () => [],
+};
+
+export function buildEvalEnv(platformEnv = {}) {
+  return {
+    ...platformEnv,
+    IS_ALTARE: "1",
+    CHAT_HISTORY: memoryKV(),
+    DB: noopDB,
+  };
+}
+
 export async function runScenario(sc, platformEnv) {
-  const env = buildDetachedEnv(platformEnv, { config: platformEnv });
+  const env = buildEvalEnv(platformEnv);
   const tracer = createTracer();
   const toolCalls = [];
   const approvals = [];
@@ -55,11 +82,10 @@ export async function runScenario(sc, platformEnv) {
   return { ...run, ...verdict };
 }
 
-// Persona, model & urutan provider sama dengan production (vars di wrangler.jsonc).
-export function loadWranglerVars(path = "wrangler.jsonc") {
+// Persona, model & urutan provider sama dengan production (config.json).
+export function loadAppConfig(path = "config.json") {
   try {
-    const raw = readFileSync(path, "utf8").replace(/^\s*\/\/.*$/gm, "");
-    return JSON.parse(raw).vars || {};
+    return JSON.parse(readFileSync(path, "utf8"));
   } catch (_) {
     return {};
   }
@@ -73,7 +99,7 @@ async function main() {
   const results = [];
   for (const sc of list) {
     for (let i = 0; i < repeat; i++) {
-      const r = await runScenario(sc, { ...loadWranglerVars(), ...process.env });
+      const r = await runScenario(sc, { ...loadAppConfig(), ...process.env });
       results.push(r);
       console.log(`${r.pass ? "PASS" : "FAIL"} ${sc.id} (${(r.ms / 1000).toFixed(1)}s, ${r.llmCalls} llm, tools: ${r.toolCalls.map((c) => c.name).join(">") || "-"}) — ${r.reason}`);
     }

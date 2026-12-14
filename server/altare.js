@@ -1,58 +1,31 @@
-// Host Altare: menjalankan kode Worker (src/index.js) APA ADANYA di Node, dengan
-// D1/KV digantikan SQLite lokal (server/sqlite-bindings.js). Altare = otak utama bot:
-// webhook Telegram (diteruskan Worker Cloudflare), semua agent loop, riwayat, memori,
-// reminder (cron tiap menit di sini), dan callback GitHub Actions.
-//
-// Bedanya dengan Cloudflare Worker hanya lewat env: batas waktu loop, panjang riwayat,
-// dan TTL lock dinaikkan (lihat ALTARE_DEFAULTS). Tidak ada tool shell: jalur ini sama
-// dengan jalur Worker (runCommand hanya ada di agent-server.js / GitHub Actions).
+// Host Altare: menjalankan bot Cocoa secara native di Node.js + SQLite lokal.
+// Mendukung Telegram Long Polling (default) maupun Webhook HTTP, cron tiap menit,
+// dan backup harian SQLite.
 import http from "node:http";
 import { readFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import worker from "../src/index.js";
 import { openDatabase, createD1, createKV } from "./sqlite-bindings.js";
+import { startTelegramPolling } from "./telegram-polling.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024;
 
 // Nilai bawaan host Altare (bisa ditimpa /etc/kokoa-altare/env).
 export const ALTARE_DEFAULTS = {
-  EXECUTION_TIMEOUT_MS: "600000",      // agent loop maks 10 menit (Worker: 23 detik)
-  AGENT_ITERATION_TIMEOUT_MS: "90000", // satu langkah model/tool maks 90 detik (Worker: 5 detik)
+  EXECUTION_TIMEOUT_MS: "600000",      // agent loop maks 10 menit
+  AGENT_ITERATION_TIMEOUT_MS: "90000", // satu langkah model/tool maks 90 detik
   MAX_AGENT_ITERATIONS: "80",
-  MAX_HISTORY: "40",                   // pesan riwayat per chat (Worker: 10)
+  MAX_HISTORY: "40",                   // pesan riwayat per chat
   LOCK_TTL_SECONDS: "660",             // > EXECUTION_TIMEOUT_MS + pengiriman
-  PROVIDER_REQUEST_TIMEOUT_MS: "60000", // satu request ke provider AI (Worker: 25 detik)
+  PROVIDER_REQUEST_TIMEOUT_MS: "60000", // satu request ke provider AI
+  TELEGRAM_TRANSPORT: "polling",       // "polling" (default) atau "webhook"
 };
 
-// URL runtime jarak jauh tidak boleh aktif di sini: Altare sendiri yang mengerjakan.
-const FORBIDDEN_KEYS = ["ALTARE_AGENT_URL", "ALTARE_GATEWAY_URL", "VERCEL_AGENT_URL", "HF_SPACES_URL"];
-
-// JSONC -> JSON: buang komentar // dan /* */ di luar string (URL "https://..." aman).
-export function stripJsonComments(text) {
-  let out = "";
-  let inStr = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    const n = text[i + 1];
-    if (inStr) {
-      out += c;
-      if (c === "\\") { out += n ?? ""; i++; } else if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') { inStr = true; out += c; continue; }
-    if (c === "/" && n === "/") { while (i < text.length && text[i] !== "\n") i++; out += "\n"; continue; }
-    if (c === "/" && n === "*") { i += 2; while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++; i++; continue; }
-    out += c;
-  }
-  return out;
-}
-
-// vars di wrangler.jsonc = satu sumber konfigurasi (persona, model, urutan provider).
-export function loadWranglerVars(path = join(ROOT, "wrangler.jsonc")) {
-  const cfg = JSON.parse(stripJsonComments(readFileSync(path, "utf8")));
-  return cfg.vars || {};
+// Konfigurasi non-rahasia aplikasi (persona, model, urutan provider).
+export function loadAppConfig(path = join(ROOT, "config.json")) {
+  return JSON.parse(readFileSync(path, "utf8"));
 }
 
 export function buildAltareEnv({ vars = {}, processEnv = {}, db }) {
@@ -60,7 +33,6 @@ export function buildAltareEnv({ vars = {}, processEnv = {}, db }) {
   for (const [k, v] of Object.entries(processEnv)) {
     if (typeof v === "string" && v !== "") env[k] = v;
   }
-  for (const k of FORBIDDEN_KEYS) delete env[k];
   env.IS_ALTARE = "1";
   env.DB = createD1(db);
   env.CHAT_HISTORY = createKV(db);
@@ -94,6 +66,7 @@ export function createAltareHost({
 } = {}) {
   const background = new Set();
   let draining = false;
+  let poller = null;
   const ctx = {
     waitUntil(p) {
       const t = Promise.resolve(p).catch((e) => log.error("[altare] background error:", e?.message || e));
@@ -103,7 +76,39 @@ export function createAltareHost({
     passThroughOnException() {},
   };
 
-  const health = () => ({ status: draining ? "draining" : "ok", runtime: "altare", background: background.size });
+  const transportMode = () => (env.TELEGRAM_TRANSPORT === "webhook" ? "webhook" : "polling");
+  const health = () => ({
+    status: draining ? "draining" : "ok",
+    runtime: "altare",
+    transport: transportMode(),
+    background: background.size,
+  });
+
+  async function dispatchUpdate(update) {
+    if (draining) return;
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (env.TELEGRAM_WEBHOOK_SECRET) {
+      headers.set("X-Telegram-Bot-Api-Secret-Token", env.TELEGRAM_WEBHOOK_SECRET);
+    }
+    const request = new Request(publicOrigin, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(update),
+    });
+    await app.fetch(request, env, ctx);
+  }
+
+  function startPolling(opts = {}) {
+    if (poller || !env.TELEGRAM_BOT_TOKEN) return poller;
+    poller = startTelegramPolling({
+      token: env.TELEGRAM_BOT_TOKEN,
+      kv: env.CHAT_HISTORY,
+      onUpdate: dispatchUpdate,
+      log,
+      ...opts,
+    });
+    return poller;
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -113,7 +118,6 @@ export function createAltareHost({
         return res.end(JSON.stringify(health()));
       }
       if (draining) {
-        // Telegram akan mengulang webhook yang gagal; Worker gateway akan memproses sendiri.
         res.writeHead(503, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ error: "draining" }));
       }
@@ -156,6 +160,9 @@ export function createAltareHost({
 
   async function drain(timeoutMs = 60000) {
     draining = true;
+    if (poller) {
+      await poller.stop().catch((e) => log.error("[altare] poller stop error:", e?.message || e));
+    }
     await new Promise((r) => server.close(() => r()));
     await Promise.race([
       Promise.allSettled([...background]),
@@ -164,7 +171,7 @@ export function createAltareHost({
     return background.size;
   }
 
-  return { server, ctx, runCron, drain, health, background };
+  return { server, ctx, runCron, drain, health, background, dispatchUpdate, startPolling };
 }
 
 // Cadangan harian SQLite (VACUUM INTO = salinan konsisten walau sedang dipakai). Simpan 7.
@@ -186,16 +193,22 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   mkdirSync(dataDir, { recursive: true });
   const db = openDatabase(join(dataDir, "kokoa.db"));
   db.exec(readFileSync(join(ROOT, "src/db/schema.sql"), "utf8")); // idempoten (IF NOT EXISTS)
-  const env = buildAltareEnv({ vars: loadWranglerVars(), processEnv: pe, db });
+  const env = buildAltareEnv({ vars: loadAppConfig(), processEnv: pe, db });
   if (!env.RUNNER_SECRET || env.RUNNER_SECRET.length < 16) console.error("[altare] RUNNER_SECRET belum diset");
   if (!env.TELEGRAM_BOT_TOKEN) console.error("[altare] TELEGRAM_BOT_TOKEN belum diset");
 
   const port = Number(pe.PORT) || 8090;
   const host = pe.HOST || "127.0.0.1"; // publik hanya lewat cloudflared
   const app = createAltareHost({ env });
-  app.server.listen(port, host, () => console.log(`[altare] listen di http://${host}:${port} (publik: ${env.WORKER_URL || "-"})`));
+  app.server.listen(port, host, () => {
+    const mode = env.TELEGRAM_TRANSPORT === "webhook" ? "webhook" : "polling";
+    console.log(`[altare] listen di http://${host}:${port} (transport: ${mode}, publik: ${env.WORKER_URL || "-"})`);
+    if (mode === "polling" && env.TELEGRAM_BOT_TOKEN) {
+      app.startPolling();
+    }
+  });
 
-  // Cron tiap awal menit (seperti trigger "* * * * *" di Cloudflare).
+  // Cron tiap awal menit.
   const tick = () => {
     app.runCron(Date.now());
     setTimeout(tick, 60000 - (Date.now() % 60000)).unref();

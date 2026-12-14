@@ -1,6 +1,6 @@
-import { remoteLockTtlSeconds } from "../agent/runtime-limits.js";
+import { LOCK_TTL_SECONDS } from "../config.js";
 
-const MAX_ROWS_PER_CHAT = 60;
+const MAX_ROWS_PER_CHAT = 400;
 
 export async function getHistory(env, chatId, limit = 40) {
   try {
@@ -52,7 +52,7 @@ export async function clearHistory(env, chatId) {
 
 export async function trimHistory(env, chatId, maxPairs) {
   try {
-    const maxRows = maxPairs * 6;
+    const maxRows = Math.min(Math.max(1, maxPairs) * 6, MAX_ROWS_PER_CHAT);
     // Step 1: Delete oldest rows beyond the limit
     await env.DB.prepare(
       `DELETE FROM conversations
@@ -62,7 +62,7 @@ export async function trimHistory(env, chatId, maxPairs) {
          ORDER BY id DESC
          LIMIT ?
        )`
-    ).bind(chatId, chatId, Math.min(maxRows, MAX_ROWS_PER_CHAT)).run();
+    ).bind(chatId, chatId, maxRows).run();
 
     // Step 2: Ensure conversation starts with a 'user' role row.
     // If trim cut in the middle of a turn, leading model/function rows are now orphans
@@ -112,7 +112,6 @@ export async function getMemory(env, chatId, key) {
 }
 
 export async function getAllMemories(env, chatId) {
-  if (env.__INJECTED_MEMORIES) return env.__INJECTED_MEMORIES;
   if (!env.DB) return [];
   try {
     const { results } = await env.DB.prepare(
@@ -126,7 +125,6 @@ export async function getAllMemories(env, chatId) {
 }
 
 export async function getRecentMemories(env, chatId, limit = 5) {
-  if (env.__INJECTED_MEMORIES) return env.__INJECTED_MEMORIES.slice(0, limit);
   if (!env.DB) return [];
   try {
     const { results } = await env.DB.prepare(
@@ -159,23 +157,7 @@ export async function deleteMemoriesByPrefix(env, chatId, prefix) {
   }
 }
 
-// Penyimpanan task in-session (Spaces tidak punya D1). Diisi via env.__TASKS_MEM
-// oleh agent-server: { [chatId]: { seq, items: [{id,title,description,priority,status}] } }.
-// Hilang saat container restart — cukup untuk task plan per percakapan.
-function memTaskBucket(env, chatId) {
-  if (!env.__TASKS_MEM) return null;
-  const key = String(chatId);
-  if (!env.__TASKS_MEM[key]) env.__TASKS_MEM[key] = { seq: 1, items: [] };
-  return env.__TASKS_MEM[key];
-}
-
 export async function addTask(env, chatId, title, description, priority = "medium") {
-  const mem = memTaskBucket(env, chatId);
-  if (mem) {
-    const id = mem.seq++;
-    mem.items.push({ id, title, description: description || null, priority: priority || "medium", status: "pending" });
-    return id;
-  }
   try {
     const { results } = await env.DB.prepare(
       `INSERT INTO tasks (chat_id, title, description, priority)
@@ -189,11 +171,6 @@ export async function addTask(env, chatId, title, description, priority = "mediu
 }
 
 export async function getTasks(env, chatId, status) {
-  if (env.__INJECTED_TASKS) return env.__INJECTED_TASKS;
-  const mem = memTaskBucket(env, chatId);
-  if (mem) {
-    return status ? mem.items.filter(t => t.status === status) : [...mem.items];
-  }
   if (!env.DB) return [];
   try {
     let query = `SELECT * FROM tasks WHERE chat_id = ?`;
@@ -212,12 +189,6 @@ export async function getTasks(env, chatId, status) {
 }
 
 export async function updateTaskStatus(env, chatId, taskId, status) {
-  const mem = memTaskBucket(env, chatId);
-  if (mem) {
-    const t = mem.items.find(t => String(t.id) === String(taskId));
-    if (t) t.status = status;
-    return;
-  }
   try {
     await env.DB.prepare(
       `UPDATE tasks SET status = ?, updated_at = unixepoch() WHERE id = ? AND chat_id = ?`
@@ -228,14 +199,6 @@ export async function updateTaskStatus(env, chatId, taskId, status) {
 }
 
 export async function createTasks(env, chatId, tasks) {
-  const mem = memTaskBucket(env, chatId);
-  if (mem) {
-    return (tasks || []).map(t => {
-      const id = mem.seq++;
-      mem.items.push({ id, title: t.title, description: t.description || null, priority: t.priority || "medium", status: "pending" });
-      return id;
-    });
-  }
   try {
     const stmt = env.DB.prepare(
       `INSERT INTO tasks (chat_id, title, description, priority) VALUES (?, ?, ?, ?) RETURNING id`
@@ -314,11 +277,6 @@ export async function deleteReminder(env, chatId, id) {
 }
 
 export async function clearTasks(env, chatId) {
-  const mem = memTaskBucket(env, chatId);
-  if (mem) {
-    mem.items = [];
-    return;
-  }
   try {
     await env.DB.prepare(
       `DELETE FROM tasks WHERE chat_id = ?`
@@ -398,13 +356,8 @@ export async function consumeGHAContext(env, id) {
   }
 }
 
-// Runtime jarak jauh (Spaces 240s / Vercel 270s + pengantaran) butuh lock lebih lama.
-const LOCK_TTL_SECONDS = { worker: 60 };
-
 export async function acquireChatLock(env, chatId) {
-  const ttlSeconds = Number(env.LOCK_TTL_SECONDS) > 0 ? Number(env.LOCK_TTL_SECONDS)
-    : (env.HF_SPACES_URL || env.VERCEL_AGENT_URL || env.ALTARE_AGENT_URL)
-      ? remoteLockTtlSeconds(env) : LOCK_TTL_SECONDS.worker;
+  const ttlSeconds = Number(env.LOCK_TTL_SECONDS) > 0 ? Number(env.LOCK_TTL_SECONDS) : LOCK_TTL_SECONDS;
   const now = Math.floor(Date.now() / 1000);
   try {
     const existing = await env.DB.prepare(
@@ -435,49 +388,6 @@ export async function releaseChatLock(env, chatId) {
   }
 }
 
-export async function addPendingSpace(env, chatId) {
-  try {
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO spaces_pending (chat_id, created_at) VALUES (?, unixepoch())"
-    ).bind(chatId).run();
-  } catch (e) {
-    console.error("addPendingSpace error:", e);
-  }
-}
-
-export async function getPendingSpaces(env) {
-  try {
-    const { results } = await env.DB.prepare(
-      "SELECT chat_id FROM spaces_pending ORDER BY created_at ASC"
-    ).all();
-    return results || [];
-  } catch (e) {
-    console.error("getPendingSpaces error:", e);
-    return [];
-  }
-}
-
-export async function removePendingSpace(env, chatId) {
-  try {
-    await env.DB.prepare(
-      "DELETE FROM spaces_pending WHERE chat_id = ?"
-    ).bind(chatId).run();
-  } catch (e) {
-    console.error("removePendingSpace error:", e);
-  }
-}
-
-export async function cleanupExpiredPending(env, maxAgeSeconds = 3600) {
-  try {
-    const cutoff = Math.floor(Date.now() / 1000) - maxAgeSeconds;
-    await env.DB.prepare(
-      "DELETE FROM spaces_pending WHERE created_at < ?"
-    ).bind(cutoff).run();
-  } catch (e) {
-    console.error("cleanupExpiredPending error:", e);
-  }
-}
-
 // ---- Trace tugas (lihat src/agent/trace.js) ----
 export async function saveTaskTrace(env, { id, chatId, runtime, prompt, status, durationMs, events }) {
   try {
@@ -486,7 +396,7 @@ export async function saveTaskTrace(env, { id, chatId, runtime, prompt, status, 
       "INSERT OR REPLACE INTO task_traces (id, chat_id, runtime, prompt, status, duration_ms, events) VALUES (?, ?, ?, ?, ?, ?, ?)"
     ).bind(
       id || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
-      String(chatId), runtime || "worker", String(prompt || "").slice(0, 300), status || "ok",
+      String(chatId), runtime || "altare", String(prompt || "").slice(0, 300), status || "ok",
       Math.round(durationMs || 0), JSON.stringify(events).slice(0, 60000)
     ).run();
   } catch (e) {
@@ -510,36 +420,5 @@ export async function pruneTaskTraces(env, maxAgeSeconds = 7 * 24 * 3600) {
     await env.DB.prepare("DELETE FROM task_traces WHERE created_at < unixepoch() - ?").bind(maxAgeSeconds).run();
   } catch (e) {
     console.error("pruneTaskTraces error:", e.message);
-  }
-}
-
-// ---- Tugas yang sedang berjalan di runtime jarak jauh (untuk watchdog) ----
-export async function markRemoteJobStarted(env, chatId, runtime, prompt) {
-  try {
-    await env.DB.prepare(
-      "INSERT OR REPLACE INTO remote_jobs (chat_id, runtime, prompt, started_at) VALUES (?, ?, ?, unixepoch())"
-    ).bind(String(chatId), runtime, String(prompt || "").slice(0, 2000)).run();
-  } catch (e) {
-    console.error("markRemoteJobStarted error:", e.message);
-  }
-}
-
-export async function markRemoteJobDone(env, chatId) {
-  try {
-    await env.DB.prepare("DELETE FROM remote_jobs WHERE chat_id = ?").bind(String(chatId)).run();
-  } catch (e) {
-    console.error("markRemoteJobDone error:", e.message);
-  }
-}
-
-export async function getStaleRemoteJobs(env, maxAgeSeconds = 360) {
-  try {
-    const { results } = await env.DB.prepare(
-      "SELECT chat_id, runtime, prompt, started_at FROM remote_jobs WHERE started_at < unixepoch() - ?"
-    ).bind(maxAgeSeconds).all();
-    return results || [];
-  } catch (e) {
-    console.error("getStaleRemoteJobs error:", e.message);
-    return [];
   }
 }

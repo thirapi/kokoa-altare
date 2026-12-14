@@ -6,8 +6,6 @@ import { sqliteD1, fakeKV, baseEnv, fakeCtx, req, bearer } from "./helpers.js";
 function prodLikeEnv(extra = {}) {
   return sqliteD1().then((DB) => ({
     DB, CHAT_HISTORY: fakeKV(), TELEGRAM_BOT_TOKEN: "0:x", GITHUB_PAT_TOKEN: "g", GEMINI_API_KEYS: "k", GEMINI_MODELS: "m",
-    AI: { run: vi.fn(async () => ({ data: [new Array(1024).fill(0.1)] })) },
-    VECTORIZE: { upsert: vi.fn(async () => {}), deleteByIds: vi.fn(async () => {}), query: vi.fn(), describe: vi.fn(async () => ({ dimensions: 1024, vectorCount: 3 })) },
     ...extra,
   }));
 }
@@ -30,14 +28,14 @@ describe("selftest", () => {
     vi.unstubAllGlobals();
   });
 
-  it("tabel D1 belum dimigrasi & binding hilang -> dilaporkan gagal dengan alasan jelas", async () => {
+  it("tabel SQLite belum diinisialisasi -> dilaporkan gagal dengan alasan jelas", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
     const env = { ...baseEnv(), DB: { prepare: () => { throw new Error("no such table: task_traces"); } } };
     const report = await runSelftest(env);
     expect(report.ok).toBe(false);
     const byName = Object.fromEntries(report.results.map((r) => [r.name, r]));
-    expect(byName["d1:chat_state"].error).toMatch(/belum ada/);
-    expect(byName["workers-ai:embedding"].error).toMatch(/binding AI tidak ada/);
+    expect(byName["sqlite:chat_state"].error).toMatch(/belum ada/);
+    expect(byName["sqlite:task_traces"].error).toMatch(/trace tidak terbaca kembali/);
     vi.unstubAllGlobals();
   });
 
@@ -46,7 +44,7 @@ describe("selftest", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
     const res = await handleAPI(req("/api/selftest", { auth: bearer() }), baseEnv(), fakeCtx());
     expect([200, 500]).toContain(res.status);
-    expect((await res.json()).results.length).toBeGreaterThan(5);
+    expect((await res.json()).results.length).toBeGreaterThan(4);
     vi.unstubAllGlobals();
   });
 });

@@ -1,23 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("../src/handlers/message.js", () => ({ processMessage: vi.fn(async () => {}) }));
+vi.mock("../src/handlers/message.js", () => ({
+  processMessage: vi.fn(async () => {}),
+  buildProviderConfigs: vi.fn(async () => [{ name: "gemini", keys: ["k"], models: ["m"] }]),
+  runAgentLoop: vi.fn(async () => ({ finalText: "lanjut ok", contents: [{ role: "user", parts: [{ text: "a" }] }, { role: "model", parts: [{ text: "lanjut ok" }] }] })),
+}));
 vi.mock("../src/services/telegram.js", () => ({
   sendTelegramMessage: vi.fn(async () => [{ message_id: 1 }]),
   deleteTelegramMessage: vi.fn(), sendTelegramAction: vi.fn(),
 }));
 vi.mock("../src/db/index.js", () => ({
   clearHistory: vi.fn(), acquireChatLock: vi.fn(async () => true), releaseChatLock: vi.fn(),
-  addPendingSpace: vi.fn(async () => {}), markRemoteJobStarted: vi.fn(async () => {}),
-  getLatestTaskTrace: vi.fn(async () => ({ runtime: "vercel", status: "ok", duration_ms: 5000, prompt: "cek repo",
+  addHistory: vi.fn(), trimHistory: vi.fn(),
+  getLatestTaskTrace: vi.fn(async () => ({ runtime: "altare", status: "ok", duration_ms: 5000, prompt: "cek repo",
     events: JSON.stringify([{ t: 0, kind: "tool", name: "getPRDiff", ok: true, ms: 300 }]) })),
 }));
-vi.mock("../src/services/spaces-poll.js", () => ({ pollSpacesResult: vi.fn(async () => true) }));
 vi.mock("../src/utils/logger.js", () => ({ logError: vi.fn(async () => {}), getRecentErrors: vi.fn(async () => []) }));
 
 import { handleWebhook, isBotMentioned } from "../src/handlers/webhook.js";
-import { processMessage } from "../src/handlers/message.js";
+import { processMessage, runAgentLoop } from "../src/handlers/message.js";
 import * as db from "../src/db/index.js";
-import { pollSpacesResult } from "../src/services/spaces-poll.js";
 import { baseEnv, fakeCtx, req } from "./helpers.js";
 
 const update = (text, { from = 111, chat = 111, updateId = Math.floor(Math.random() * 1e9) } = {}) => ({
@@ -45,7 +47,7 @@ describe("handleWebhook", () => {
   });
 
   it("/retry mengulang prompt tugas terakhir lewat alur normal", async () => {
-    await env.CHAT_HISTORY.put("spaces_prompt:111", "cek struktur repo thirapi/kokoa-agent");
+    await env.CHAT_HISTORY.put("last_prompt:111", "cek struktur repo thirapi/kokoa-agent");
     await handleWebhook(post(update("/retry")), env, ctx);
     await ctx.flush();
     expect(processMessage).toHaveBeenCalledTimes(1);
@@ -124,42 +126,31 @@ describe("handleWebhook", () => {
   });
 });
 
-describe("tombol approval untuk tugas di Spaces", () => {
-  it("✅ -> resume di Spaces, didaftarkan untuk polling, lock TIDAK dilepas lebih awal", async () => {
-    env.HF_SPACES_URL = "https://space.test";
+describe("tombol approval di Altare", () => {
+  it("✅ -> langsung resume runAgentLoop, trimHistory pakai MAX_HISTORY (40), dan lepas lock", async () => {
     await env.CHAT_HISTORY.put("approval:ap1", JSON.stringify({
       status: "pending",
-      snapshot: { runtime: "spaces", chatId: "111", contents: [], pending: { tool: "mergePullRequest", key: "k" } },
+      snapshot: { runtime: "altare", chatId: "111", historyLen: 0, contents: [], pending: { tool: "mergePullRequest", key: "k" } },
     }));
-    globalThis.fetch.mockImplementation(async () => new Response("{}", { status: 200 }));
     const cb = { update_id: 900, callback_query: { id: "q", data: "approve:ap1", from: { id: 111 }, message: { message_id: 3, chat: { id: 111, type: "private" } } } };
     await handleWebhook(post(cb), env, ctx);
     await ctx.flush();
-    const resumeCall = globalThis.fetch.mock.calls.find(([u]) => String(u) === "https://space.test/api/resume");
-    expect(resumeCall).toBeTruthy();
-    expect(new Headers(resumeCall[1].headers).get("Authorization")).toBe(`Bearer ${env.RUNNER_SECRET}`);
-    expect(db.addPendingSpace).toHaveBeenCalledWith(env, "111");
-    expect(pollSpacesResult).toHaveBeenCalledWith(env, "111", null);
-    expect(db.releaseChatLock).not.toHaveBeenCalled();
+    expect(runAgentLoop).toHaveBeenCalledWith(
+      [], env, "111", "", expect.anything(), [], expect.any(Number),
+      expect.objectContaining({ runtime: "altare", resume: expect.objectContaining({ grantedKey: "k" }) })
+    );
+    expect(db.trimHistory).toHaveBeenCalledWith(env, "111", 40);
+    expect(db.releaseChatLock).toHaveBeenCalledWith(env, "111");
     expect(JSON.parse(await env.CHAT_HISTORY.get("approval:ap1")).status).toBe("approved");
   });
-});
 
-describe("tombol approval untuk tugas di Vercel", () => {
-  it("✅ -> resume dikirim ke Vercel dengan snapshot & keputusan, lock dipegang sampai hasil diantar", async () => {
-    env.VERCEL_AGENT_URL = "https://agent.vercel.test/api/agent";
-    await env.CHAT_HISTORY.put("approval:ap9", JSON.stringify({
-      status: "pending",
-      snapshot: { runtime: "vercel", chatId: "111", contents: [], pending: { tool: "mergePullRequest", key: "k" } },
-    }));
-    globalThis.fetch.mockImplementation(async (u) => new Response("{}", { status: String(u).includes("vercel") ? 202 : 200 }));
-    const cb = { update_id: 901, callback_query: { id: "q", data: "approve:ap9", from: { id: 111 }, message: { message_id: 3, chat: { id: 111, type: "private" } } } };
+  it("approval tidak ditemukan -> langsung kedaluwarsa tanpa delay KV retry", async () => {
+    const t0 = Date.now();
+    const cb = { update_id: 902, callback_query: { id: "q", data: "approve:missing", from: { id: 111 }, message: { message_id: 3, chat: { id: 111, type: "private" } } } };
     await handleWebhook(post(cb), env, ctx);
     await ctx.flush();
-    const call = globalThis.fetch.mock.calls.find(([u]) => String(u) === env.VERCEL_AGENT_URL);
-    expect(call[1].headers.Authorization).toBe(`Bearer ${env.RUNNER_SECRET}`);
-    expect(JSON.parse(call[1].body)).toMatchObject({ chatId: "111", resume: { approvalId: "ap9", decision: "approve", snapshot: { runtime: "vercel" } } });
-    expect(db.releaseChatLock).not.toHaveBeenCalled();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(runAgentLoop).not.toHaveBeenCalled();
   });
 });
 

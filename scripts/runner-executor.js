@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { AgentSession } from './runner-gemini.js';
 import { webSearch, webFetch } from '../src/services/search.js';
-import { sanitizedChildEnv } from '../src/tools/spaces-executor.js';
+import { sanitizedChildEnv } from '../src/utils/sanitized-env.js';
 import { ownerIdentity, withCoAuthor, withPrFooter } from '../src/utils/attribution.js';
 import { runProjectTests, testReportMarkdown } from '../src/utils/project-tests.js';
 

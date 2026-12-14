@@ -1,4 +1,4 @@
-// Uji end-to-end host Altare di laptop: kode Worker asli + SQLite in-memory + model AI
+// Uji end-to-end host Altare di laptop: server native + SQLite in-memory + model AI
 // SUNGGUHAN, sedangkan Telegram dicegat (tidak ada pesan terkirim; balasan dicatat).
 //
 //   node scripts/e2e-altare.js --keys /path/ke/.env [--only nama1,nama2]
@@ -6,7 +6,7 @@
 // File --keys dibaca untuk GEMINI_API_KEY(S), GROQ_API_KEY, CEREBRAS_API_KEY,
 // OPENROUTER_API_KEY. Nilainya tidak pernah dicetak.
 import { readFileSync } from "node:fs";
-import { createAltareHost, buildAltareEnv, loadWranglerVars } from "../server/altare.js";
+import { createAltareHost, buildAltareEnv, loadAppConfig } from "../server/altare.js";
 import { openDatabase } from "../server/sqlite-bindings.js";
 
 const args = process.argv.slice(2);
@@ -55,11 +55,12 @@ globalThis.fetch = async (input, init = {}) => {
 const db = openDatabase(":memory:");
 db.exec(readFileSync(new URL("../src/db/schema.sql", import.meta.url), "utf8"));
 const env = buildAltareEnv({
-  vars: loadWranglerVars(),
+  vars: loadAppConfig(),
   processEnv: {
     ...keys,
     GROQ_ENABLED: keys.GROQ_API_KEY ? "true" : "false",
     TELEGRAM_BOT_TOKEN: "000:E2E",
+    TELEGRAM_TRANSPORT: "webhook",
     ALLOWED_USER_ID: "5",
     RUNNER_SECRET: "e2e-runner-secret-0123456789",
     WORKER_URL: "http://127.0.0.1",

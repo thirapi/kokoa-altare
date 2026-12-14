@@ -1,6 +1,6 @@
 import { MAX_HISTORY, MAX_AGENT_ITERATIONS, EXECUTION_TIMEOUT, AGENT_ITERATION_TIMEOUT, WORKER_PROGRESS_DELAY_MS } from "../config.js";
 import { buildProviderConfigs, preferLightModels } from "../agent/providers.js";
-// Diekspor ulang untuk kompatibilitas (agent-server, remote-job, webhook, evals).
+// Diekspor ulang untuk kompatibilitas (webhook, evals).
 export { buildProviderConfigs };
 import { prepareMediaPart } from "../services/media.js";
 import {
@@ -13,7 +13,7 @@ import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/har
 import { validateToolArgs, isReadOnlyTool } from "../agent/registry.js";
 import { detectScope, extractLatestUserText, recentUserTexts, isRepoTool } from "../agent/scope.js";
 import { resolveAgentMode } from "../agent/mode.js";
-import { chooseRuntime, shouldRetryRemote, isSmallTalk } from "../agent/route.js";
+import { isSmallTalk } from "../agent/route.js";
 import { createTracer, summarizeArgs, traceStatus } from "../agent/trace.js";
 import { independentReview, findPRDiff } from "../agent/reviewer.js";
 import { wrapUntrusted, taintsSession, EXTERNAL_WRITE_TOOLS } from "../agent/injection.js";
@@ -21,7 +21,7 @@ import {
   needsApproval, toolCallKey, ApprovalPending, prDiffReviewedBefore,
   saveApproval, stripMediaForSnapshot, approvalButtons, approvalPromptText,
 } from "../agent/approval.js";
-import { isTransientNetworkError, noFinalTextMessage, sleep } from "../utils/net.js";
+import { isTransientNetworkError, noFinalTextMessage } from "../utils/net.js";
 import { markdownToRichHtml } from "../utils/formatter.js";
 import { shuffleArray } from "../utils/array.js";
 import { logError } from "../utils/logger.js";
@@ -57,17 +57,9 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   let lastError = null;
   let escalationHinted = false;
   let escalationTriggered = false;
-  // Hitung stall-retry: seluruh provider gagal murni karena jaringan (RST massal).
-  // Berbeda dengan retry cepat per-request (2-5 detik, untuk blip): di sini kita
-  // menunggu TIME_WAIT NAT clear (~45 detik, lihat docs/features.md §5.8).
-  // Hanya di Spaces (budget 240 detik); di Worker wall-clock 30 detik tidak muat.
-  let networkStallRetries = 0;
-  const MAX_STALL_RETRIES = 2;
-  const STALL_SLEEP_MS = 45000;
   const toolCache = new Map();
   let selfReflectionRun = false;
   let filesModified = false;
-  const isSpaces = !!env.IS_SPACES;
   const agentMode = await resolveAgentMode(env, chatId).catch(() => 'build');
   // Scope pesan terakhir: 'general' = permintaan umum (bukan kode/repo).
   // Dipakai untuk hard-block tool repo di bawah (anti context-bleed).
@@ -100,7 +92,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           ? " (kemungkinan akun bot tidak punya izin write di repo ini)" : "";
         grantedToolFailure = `⚠️ ${pTool} yang kamu setujui GAGAL dijalankan: ${String(res.error).slice(0, 200)}${perm}`;
       }
-      if (modifiesRepoFiles(pTool)) filesModified = true;
+      if (res.ok && modifiesRepoFiles(pTool)) filesModified = true;
     } else {
       console.log(`[Approval] Denied tool ${pTool} on resume`);
       pResult = { error: "user membatalkan tool ini. jelaskan secara singkat, tawarkan alternatif, dan jangan panggil lagi tool yang sama." };
@@ -168,8 +160,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
 
   if (!startTime) startTime = Date.now();
 
-  // Penanda untuk pemanggil: boleh-tidaknya tugas diulang di runtime lain (Spaces)
-  // setelah Worker kehabisan waktu. Hanya aman kalau belum ada tool yang mengubah state.
+  // Penanda untuk pemanggil: apakah ada tool tulis yang mengubah state.
   let stateMutated = false;
   const timeoutError = (cause) => {
     const err = new Error(
@@ -193,7 +184,6 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     let providerUsed = null;
     lastError = null;
 
-    providerSweep: while (true) {
     for (const provider of providerConfigs) {
       if (failedProviders.has(provider.name)) continue;
       if (Date.now() - startTime > maxTime) break;
@@ -358,21 +348,6 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
       failedProviders.add(name);
     }
 
-    // Seluruh provider gagal MURNI karena jaringan (RST massal, bukan 4xx/5xx/limit):
-    // jangan langsung mati — tunggu TIME_WAIT clear lalu sapu ulang dari awal.
-    // Blacklist di-clear karena itu hukuman untuk key/model yang sebenarnya sehat.
-    if (!response && networkStallRetries < MAX_STALL_RETRIES
-      && isTransientNetworkError(lastError?.message || lastError)
-      && env.IS_SPACES && Date.now() - startTime < maxTime - 100000) {
-      networkStallRetries++;
-      failedProviders.clear();
-      console.warn(`[Spaces] stall jaringan massal, tidur 45s (TIME_WAIT) lalu sapu ulang (${networkStallRetries}/${MAX_STALL_RETRIES})...`);
-      await sleep(STALL_SLEEP_MS);
-      continue providerSweep;
-    }
-    break;
-    }
-
     if (!response) {
       if (Date.now() - startTime > maxTime) throw timeoutError(lastError);
       if (failedProviders.size >= providerConfigs.length) {
@@ -472,7 +447,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                   ? crypto.randomUUID()
                   : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
                 const snapshot = {
-                  runtime: options.runtime || (env.IS_SPACES ? 'spaces' : 'worker'),
+                  runtime: options.runtime || 'altare',
                   chatId: String(chatId),
                   mode: agentMode,
                   contents: stripMediaForSnapshot(currentContents),
@@ -503,13 +478,13 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           }
           console.log(`Executing Tool: ${name}`, args);
           if (!isReadOnlyTool(name)) stateMutated = true;
-          if (modifiesRepoFiles(name)) {
-            filesModified = true;
-          }
           await sendProgress(`Menjalankan ${name}...`);
           const tTool = Date.now();
           const res = await runHarnessToolCall(name, args, env, chatId, toolCache, { toolExecutor: execTool });
           tracer.add("tool", name, { ok: res.ok, ms: Date.now() - tTool, args: summarizeArgs(args), error: res.ok ? undefined : String(res.error).slice(0, 160) });
+          if (res.ok && modifiesRepoFiles(name)) {
+            filesModified = true;
+          }
           if (!res.ok) {
             console.error(`Tool "${name}" gagal:`, res.error);
             await sendProgress(`Gagal menjalankan ${name}: ${res.error}`);
@@ -539,7 +514,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         return { functionResponse: { name: toolName, response: { content: wrapUntrusted(toolName, result) } } };
       });
 
-      if (!escalationTriggered && !env.IS_SPACES && isHeavyTask(iteration, functionCalls, userPrompt)) {
+      if (!escalationTriggered && isHeavyTask(iteration, functionCalls, userPrompt)) {
         const alreadyUsingGHA = functionCalls.some(tc => tc.functionCall?.name === 'triggerDeveloperWorkflow');
         if (!alreadyUsingGHA) {
           if (!escalationHinted) {
@@ -550,7 +525,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                 response: { content: 'PETUNJUK: Tugas ini butuh akses sistem yang lebih dalam. Delegasikan ke GitHub Actions runner dengan panggil tool `triggerDeveloperWorkflow`. Isi target_repo dengan format owner/repo dan instruction dengan instruksi jelas.' }
               }
             });
-          } else if (iteration >= 4) {
+          } else if (iteration >= 18) {
             escalationTriggered = true;
             const escResult = await autoEscalate(env, chatId, currentContents, iteration, functionCalls);
             await sendTelegramMessage(
@@ -574,13 +549,13 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     const dynamicTextPart = parts.map(p => p.text).filter(Boolean).join("\n");
 
     if (dynamicTextPart) {
-      // Self-reflection only on Spaces path (Worker has tight 23s timeout)
-      if (isSpaces && filesModified && !selfReflectionRun) {
+      // Self-reflection aktif setelah ada perubahan file repo.
+      if (filesModified && !selfReflectionRun) {
         selfReflectionRun = true;
         await sendProgress("Memeriksa ulang hasil pekerjaan (Self-Reflection)...");
         currentContents.push({
           role: "user",
-          parts: [{ text: "Tolong periksa kembali pekerjaanmu (Self-Reflection). Apakah semua kode baru sudah bebas dari error sintaks, import yang kurang, atau bug logika? Jalankan perintah tsc/build/test jika perlu untuk memverifikasi. Jika ada yang kurang atau salah, perbaiki sekarang dengan tool. Jika sudah sempurna, berikan jawaban penutup." }],
+          parts: [{ text: "Tolong periksa kembali pekerjaanmu (Self-Reflection). Apakah semua kode baru sudah bebas dari error sintaks, import yang kurang, atau bug logika? Periksa kembali file yang diubah lewat getFileContent jika perlu. Jika ada yang kurang atau salah, perbaiki sekarang dengan tool. Jika sudah sempurna, berikan jawaban penutup." }],
           _selfReflection: true
         });
         continue;
@@ -607,14 +582,12 @@ const HEAVY_FILE_TOOLS = new Set([
   'getFileContent','createOrUpdateFile','searchInFiles','listDirectoryContents','deleteFile'
 ]);
 
-function isHeavyTask(iteration, toolCalls, userMessage) {
+function isHeavyTask(iteration, toolCalls) {
   const usedFileTools = toolCalls?.some(tc =>
     HEAVY_FILE_TOOLS.has(tc.functionCall?.name)
   );
-  // Only escalate if BOTH: heavy file tools were used AND iterations are high
-  // Removed userMessage keyword matching — too many false positives (e.g. "analisa" triggers GHA even for simple tasks)
-  // Raised threshold from 3 to 5 so AI has room to complete moderate tasks independently
-  return usedFileTools && iteration >= 5;
+  // Di Altare (budget 10 menit / 80 iterasi), beri ruang leluasa sebelum auto-eskalasi ke GHA.
+  return usedFileTools && iteration >= 15;
 }
 
 function extractTargetRepo(toolCalls, currentContents) {
@@ -743,155 +716,20 @@ export async function processMessage(message, env, options = {}) {
       return;
     }
 
-    // Kirim ke HF Spaces. 'done' = Spaces menangani (atau sibuk); 'fallthrough' = gagal,
-    // pemanggil lanjut proses di Worker.
-    const runOnSpaces = async () => {
-      try {
-        const { sendTelegramMessage } = await import("../services/telegram.js");
-        const sent = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳");
-        const progressMsgId = sent && sent.length > 0 && sent[0].message_id ? String(sent[0].message_id) : null;
-        console.log(`[MsgLock] progressMsgId=${progressMsgId} for chat ${chatId}`);
-        if (progressMsgId) {
-          await env.CHAT_HISTORY.put(`progress_msg:${chatId}`, progressMsgId, { expirationTtl: 600 });
-        }
-
-        // Simpan prompt (teks saja) agar cron bisa mengerjakan ulang di Worker bila Spaces
-        // gagal karena jaringan. Pesan bermedia tidak di-retry (media tidak disimpan).
-        if (!mediaData) {
-          await env.CHAT_HISTORY.put(`spaces_prompt:${chatId}`, userPrompt, { expirationTtl: 3600 }).catch(() => {});
-        } else {
-          await env.CHAT_HISTORY.delete(`spaces_prompt:${chatId}`).catch(() => {});
-        }
-        const { processViaSpaces } = await import("../services/hf-spaces.js");
-        const res = await processViaSpaces(env, chatId, userPrompt, mediaData, history, progressMsgId);
-        console.log(`[MsgLock] Spaces returned status=${res?.status} for chat ${chatId}`);
-        if (res && res.status === "processing") {
-          shouldReleaseLock = false;
-          console.log(`[MsgLock] shouldReleaseLock=false (Spaces processing) for chat ${chatId}`);
-          const { pollSpacesResult } = await import("../services/spaces-poll.js");
-          const pollOk = await pollSpacesResult(env, chatId, progressMsgId);
-          // Kalau polling Spaces gagal karena error jaringan fatal (mis. RST massal),
-          // fallback langsung ke pemrosesan Worker daripada melempar error mentah ke user.
-          if (!pollOk) {
-            console.warn(`[MsgLock] Polling Spaces gagal, fallback ke pemrosesan Worker langsung untuk chat ${chatId}`);
-            shouldReleaseLock = true;
-          } else {
-            return 'done';
-          }
-        }
-
-        // Busy — hapus progress message, release lock, user can retry
-        if (res && res.status === "busy") {
-          console.log(`[MsgLock] Spaces busy, releasing lock for chat ${chatId}`);
-          if (progressMsgId) {
-            const { deleteTelegramMessage } = await import("../services/telegram.js");
-            await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, parseInt(progressMsgId)).catch(() => {});
-            await env.CHAT_HISTORY.delete(`progress_msg:${chatId}`).catch(() => {});
-          }
-          // shouldReleaseLock stays true → lock released in finally block
-          return 'done';
-        }
-        // Sync atau unknown — hapus progress message
-        if (progressMsgId) {
-          const { deleteTelegramMessage } = await import("../services/telegram.js");
-          await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, parseInt(progressMsgId)).catch(() => {});
-          await env.CHAT_HISTORY.delete(`progress_msg:${chatId}`).catch(() => {});
-        }
-        console.log(`[MsgLock] Spaces returned unknown status=${res?.status}, falling through for chat ${chatId}`);
-      } catch (e) {
-        console.error("Spaces unreachable, falling back to direct processing:", e.message);
-        // Hapus progress message karena Spaces gagal
-        const pid = await env.CHAT_HISTORY.get(`progress_msg:${chatId}`);
-        if (pid) {
-          const { deleteTelegramMessage } = await import("../services/telegram.js");
-          await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, parseInt(pid)).catch(() => {});
-          await env.CHAT_HISTORY.delete(`progress_msg:${chatId}`).catch(() => {});
-        }
-        // Jatuh ke pemrosesan langsung via Worker
-      }
-      return 'fallthrough';
-    };
-
-    // Runtime HTTP jarak jauh (protokol sama): Altare (server sendiri, tanpa batas 300 detik)
-    // dan Vercel (maks 300 detik). Keduanya menerima job, balas 202, lalu mengirim hasil
-    // ke Worker lewat /api/agent-result. Non-202 (mis. 503 Altare penuh) = coba runtime berikutnya.
-    const runOnHttpRuntime = async (name, url) => {
-      let progressMsgId = null;
-      try {
-        const { sendTelegramMessage } = await import("../services/telegram.js");
-        const sent = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳");
-        progressMsgId = sent && sent.length > 0 && sent[0].message_id ? String(sent[0].message_id) : null;
-        if (progressMsgId) {
-          // Harus hidup lebih lama dari batas watchdog runtime ini (Altare bisa ~17 menit).
-          const ttl = name === 'altare' ? 1500 : 600;
-          await env.CHAT_HISTORY.put(`progress_msg:${chatId}`, progressMsgId, { expirationTtl: ttl });
-        }
-        if (!mediaData) {
-          await env.CHAT_HISTORY.put(`spaces_prompt:${chatId}`, userPrompt, { expirationTtl: 3600 }).catch(() => {});
-        }
-        // delete KV dihitung kuota tulis walau key tidak ada — cek dulu (baca jauh lebih murah).
-        if (await env.CHAT_HISTORY.get(`hdl:${chatId}`)) await env.CHAT_HISTORY.delete(`hdl:${chatId}`).catch(() => {});
-        const { pickForwardedConfig, pickForwardedSecrets } = await import("../agent/detached-env.js");
-        const { runnerAuthHeaders } = await import("../utils/auth.js");
-        const userParts = [{ text: userPrompt }];
-        if (mediaData) userParts.push(mediaData);
-        const res = await fetch(url, {
-          method: "POST",
-          headers: runnerAuthHeaders(env, { "Content-Type": "application/json" }),
-          signal: AbortSignal.timeout(20000),
-          body: JSON.stringify({
-            chatId, userPrompt,
-            currentContents: [...history, { role: "user", parts: userParts }],
-            historyLen: history.length,
-            memories: await getAllMemories(env, chatId),
-            relevantMemories: env.__RELEVANT_MEMORIES || [],
-            tasks: await getTasks(env, chatId),
-            mode: await resolveAgentMode(env, chatId).catch(() => "build"),
-            progressMsgId, workerUrl: env.WORKER_URL || "",
-            config: pickForwardedConfig(env),
-            secrets: pickForwardedSecrets(env),
-          }),
-        });
-        if (res.status !== 202) throw new Error(`${name} HTTP ${res.status}`);
-        shouldReleaseLock = false; // dilepas saat /api/agent-result mengantar hasil
-        const { markRemoteJobStarted } = await import("../db/index.js");
-        await markRemoteJobStarted(env, chatId, name, userPrompt);
-        console.log(`[Route] chat ${chatId} diproses di ${name}`);
-        return 'done';
-      } catch (e) {
-        console.error(`[Route] ${name} gagal untuk chat ${chatId}:`, e.message);
-        if (progressMsgId) {
-          const { deleteTelegramMessage } = await import("../services/telegram.js");
-          await deleteTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, parseInt(progressMsgId)).catch(() => {});
-          await env.CHAT_HISTORY.delete(`progress_msg:${chatId}`).catch(() => {});
-        }
-        return 'fallthrough';
-      }
-    };
-
-    // Urutan runtime jarak jauh: Altare -> Vercel -> HF Spaces -> (fallthrough) Worker.
-    const runRemote = async () => {
-      if (env.ALTARE_AGENT_URL && (await runOnHttpRuntime('altare', env.ALTARE_AGENT_URL)) === 'done') return 'done';
-      if (env.VERCEL_AGENT_URL && (await runOnHttpRuntime('vercel', env.VERCEL_AGENT_URL)) === 'done') return 'done';
-      if (env.HF_SPACES_URL && (await runOnSpaces()) === 'done') return 'done';
-      return 'fallthrough';
-    };
-
-    // Memori semantik: cari memori yang maknanya relevan (Worker punya binding AI+Vectorize),
-    // dipakai di prompt Worker dan diteruskan ke Vercel.
-    if (userPrompt && !isSmallTalk(userPrompt)) {
-      const { searchMemories } = await import("../agent/semantic-memory.js");
-      env.__RELEVANT_MEMORIES = await Promise.race([
-        searchMemories(env, chatId, userPrompt, 4),
-        new Promise((r) => setTimeout(() => r([]), 3000)),
-      ]);
+    if (!mediaData && userPrompt) {
+      await env.CHAT_HISTORY.put(`last_prompt:${chatId}`, userPrompt, { expirationTtl: 3600 }).catch(() => {});
     }
 
-    const hasRemote = !!(env.ALTARE_AGENT_URL || env.VERCEL_AGENT_URL || env.HF_SPACES_URL);
-    const runtime = options.forceRuntime
-      || chooseRuntime({ hasRemote, userPrompt, historyTexts: recentUserTexts(history, 3) });
-    console.log(`[Route] chat ${chatId} -> ${runtime}`);
-    if (runtime === 'remote' && (await runRemote()) === 'done') return;
+    // Memori semantik lokal (jika tersedia).
+    if (userPrompt && !isSmallTalk(userPrompt)) {
+      const { semanticMemoryAvailable, searchMemories } = await import("../agent/semantic-memory.js");
+      if (semanticMemoryAvailable(env)) {
+        env.__RELEVANT_MEMORIES = await Promise.race([
+          searchMemories(env, chatId, userPrompt, 4),
+          new Promise((r) => setTimeout(() => r([]), 3000)),
+        ]);
+      }
+    }
 
     let providerConfigs = await buildProviderConfigs(env);
     if (providerConfigs.length === 0) {
@@ -907,15 +745,15 @@ export async function processMessage(message, env, options = {}) {
     let currentContents = [...history, { role: "user", parts: userParts }];
     const startTime = Date.now();
 
-    // Notifikasi proses di jalur Worker (Vercel/Spaces sudah punya sendiri): hanya muncul
-    // kalau kerjaannya lama (mis. menyiapkan MP3), lalu dihapus sebelum jawaban akhir.
+    // Notifikasi proses: hanya muncul kalau kerjaannya lebih lama dari WORKER_PROGRESS_DELAY_MS,
+    // lalu dihapus sebelum jawaban akhir dikirim.
     let progressPromise = null;
     const progressTimer = isSmallTalk(userPrompt) ? null : setTimeout(() => {
       progressPromise = sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳")
         .then((sent) => sent?.[0]?.message_id ?? null)
         .catch(() => null);
     }, WORKER_PROGRESS_DELAY_MS);
-    const clearWorkerProgress = async () => {
+    const clearProgress = async () => {
       clearTimeout(progressTimer);
       const id = await progressPromise;
       progressPromise = null;
@@ -925,25 +763,19 @@ export async function processMessage(message, env, options = {}) {
     let result;
     const tracer = createTracer();
     const saveTrace = (status) => saveTaskTrace(env, {
-      chatId, runtime: env.IS_ALTARE ? "altare" : "worker", prompt: userPrompt, status,
+      chatId, runtime: "altare", prompt: userPrompt, status,
       durationMs: Date.now() - startTime, events: tracer.events,
     });
     try {
       result = await runAgentLoop(
         currentContents, env, chatId, userPrompt,
-        providerConfigs, history, startTime, { tracer }
+        providerConfigs, history, startTime, { tracer, runtime: "altare" }
       );
-      await clearWorkerProgress();
+      await clearProgress();
       await saveTrace(traceStatus(result));
     } catch (err) {
-      await clearWorkerProgress();
+      await clearProgress();
       await saveTrace(err instanceof ApprovalPending ? "approval" : "error");
-      // Worker kehabisan waktu & belum ada efek samping -> ulangi di Spaces (budget 240 detik).
-      // forceRuntime = ini SUDAH fallback dari runtime jarak jauh; jangan pantulkan balik.
-      if (runtime === 'worker' && !options.forceRuntime && shouldRetryRemote(err, hasRemote)) {
-        console.warn(`[Route] Worker timeout untuk chat ${chatId}, dialihkan ke runtime jarak jauh`);
-        if ((await runRemote()) === 'done') return;
-      }
       throw err;
     }
 

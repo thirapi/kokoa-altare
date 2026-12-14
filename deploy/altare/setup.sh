@@ -32,11 +32,12 @@ mkdir -p /opt/kokoa-altare/releases /etc/kokoa-altare
 chmod 700 /etc/kokoa-altare
 if [ ! -f /etc/kokoa-altare/env ]; then
   (umask 077; cat > /etc/kokoa-altare/env <<'ENV'
-# Altare = otak utama bot: semua secret bot ada di sini (chmod 600).
-# RUNNER_SECRET sama dengan GitHub Secret & secret Worker.
+# Altare = host native utama bot: semua secret bot ada di sini (chmod 600).
+# RUNNER_SECRET sama dengan GitHub Secret (dipakai callback GitHub Actions).
 RUNNER_SECRET=
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_WEBHOOK_SECRET=
+TELEGRAM_TRANSPORT=polling
 ALLOWED_USER_ID=
 GEMINI_API_KEYS=
 CEREBRAS_API_KEY=

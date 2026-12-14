@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../src/services/gemini.js", async (orig) => ({ ...(await orig()), fetchGeminiGenerate: vi.fn() }));
 import { fetchGeminiGenerate } from "../src/services/gemini.js";
-import { runScenario, loadWranglerVars } from "../evals/run.js";
+import { runScenario, loadAppConfig } from "../evals/run.js";
 import { SCENARIOS } from "../evals/scenarios.js";
 
 const model = (parts) => ({ candidates: [{ content: { role: "model", parts } }] });
@@ -67,7 +67,7 @@ describe("eval scorers", () => {
     vi.unstubAllGlobals();
   });
 
-  it("vars production dibaca dari wrangler.jsonc", () => {
-    expect(loadWranglerVars().AI_PROVIDERS).toMatch(/gemini/);
+  it("vars production dibaca dari config.json", () => {
+    expect(loadAppConfig().AI_PROVIDERS).toMatch(/gemini/);
   });
 });

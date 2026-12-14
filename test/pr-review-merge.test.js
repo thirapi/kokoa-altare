@@ -1,4 +1,4 @@
-// Kasus nyata 2026-11-09: "review PR #4, beri komentar dan merge kalau ok".
+// Kasus nyata: "review PR #4, beri komentar dan merge kalau ok".
 // Model memanggil getPRDiff + mergePullRequest PARALEL; tombol izin muncul sebelum review;
 // setelah ✅, Gemini 400 (thought_signature hilang di snapshot) dan merge gagal 403 tanpa kabar.
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -12,16 +12,50 @@ vi.mock("../src/services/github.js", () => ({ callGitHubAPI: vi.fn(async () => "
 
 import { fetchGeminiGenerate, prepareGeminiContents, SKIP_THOUGHT_SIGNATURE } from "../src/services/gemini.js";
 import { callGitHubAPI } from "../src/services/github.js";
-import { executeRemoteJob } from "../src/agent/remote-job.js";
-import { stripMediaForSnapshot, approvalPromptText, prDiffReviewedBefore } from "../src/agent/approval.js";
-import { SECRET } from "./helpers.js";
+import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
+import { ApprovalPending, stripMediaForSnapshot, approvalPromptText, prDiffReviewedBefore } from "../src/agent/approval.js";
+import { createTracer } from "../src/agent/trace.js";
+import { fakeKV } from "./helpers.js";
 
 const PR = { owner: "thirapi", repo: "htmx", pull_number: 4 };
 const model = (parts) => ({ candidates: [{ content: { role: "model", parts } }] });
-const platform = { RUNNER_SECRET: SECRET, GEMINI_MODELS: "m", AI_PROVIDERS: "gemini" };
-const job = { chatId: 9, userPrompt: "review pr #4 di thirapi/htmx, beri komentar dan merge kalau ok",
-  currentContents: [{ role: "user", parts: [{ text: "review pr #4 di thirapi/htmx, beri komentar dan merge kalau ok" }] }],
-  historyLen: 0, workerUrl: "https://w", secrets: { GEMINI_API_KEYS: "k", GITHUB_PAT_TOKEN: "gh" } };
+const PROMPT = "review pr #4 di thirapi/htmx, beri komentar dan merge kalau ok";
+
+function testEnv() {
+  const noopDB = {
+    prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }), first: async () => null, run: async () => ({ results: [] }) }) }),
+    batch: async () => [],
+  };
+  return {
+    GEMINI_API_KEYS: "k", GEMINI_MODELS: "m", AI_PROVIDERS: "gemini", GITHUB_PAT_TOKEN: "gh",
+    CHAT_HISTORY: fakeKV(), DB: noopDB,
+  };
+}
+
+async function runLoop(prompt = PROMPT, resumeSnap = null) {
+  const env = testEnv();
+  const tracer = createTracer();
+  const contents = resumeSnap ? resumeSnap.contents : [{ role: "user", parts: [{ text: prompt }] }];
+  const providers = await buildProviderConfigs(env);
+  const resume = resumeSnap ? {
+    contents: resumeSnap.contents,
+    historyLen: resumeSnap.historyLen || 0,
+    pendingTool: resumeSnap.pending || null,
+    grantedKey: resumeSnap.pending?.key || null,
+  } : undefined;
+  let approval;
+  try {
+    const res = await runAgentLoop(contents, env, "9", prompt, providers, [], Date.now(), {
+      runtime: "altare", tracer, resume,
+      saveSnapshot: async (id, snap) => { approval = { id, snapshot: snap }; },
+      notifyApproval: async ({ tool, toolArgs, reason }) => { approval = { ...approval, tool, toolArgs, reason }; },
+    });
+    return { ...res, trace: tracer.events };
+  } catch (e) {
+    if (e instanceof ApprovalPending) return { approval, trace: tracer.events };
+    throw e;
+  }
+}
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("fetch", vi.fn(async () => new Response("{}"))); });
 
@@ -62,7 +96,7 @@ describe("merge harus setelah review", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }, { functionCall: { name: "mergePullRequest", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "review: aman, test lulus. approve." }, { functionCall: { name: "mergePullRequest", args: PR } }]));
-    const data = await executeRemoteJob(job, platform);
+    const data = await runLoop();
     const firstResponses = fetchGeminiGenerate.mock.calls[1][2].at(-1).parts.map((p) => p.functionResponse);
     expect(firstResponses.find((r) => r.name === "mergePullRequest").response.content.error).toMatch(/merge ditahan/);
     expect(callGitHubAPI).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining("/merge"), "PUT", expect.anything());
@@ -75,7 +109,7 @@ describe("merge harus setelah review", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "request changes: ada race condition" }]));
-    const data = await executeRemoteJob(job, platform);
+    const data = await runLoop();
     expect(data.approval).toBeUndefined();
     expect(data.finalText).toMatch(/request changes/);
   });
@@ -93,7 +127,7 @@ describe("tool yang disetujui tapi gagal", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "aman" }, { functionCall: { name: "mergePullRequest", args: PR }, thoughtSignature: "SIG" }]));
-    const paused = await executeRemoteJob(job, platform);
+    const paused = await runLoop();
     expect(paused.approval.snapshot.contents.some((c) => c.parts.some((p) => p.thoughtSignature === "SIG"))).toBe(true);
 
     callGitHubAPI.mockImplementation(async (_e, ep) => {
@@ -101,8 +135,7 @@ describe("tool yang disetujui tapi gagal", () => {
       return "ok";
     });
     fetchGeminiGenerate.mockResolvedValueOnce(model([{ text: "review selesai, komentar sudah aku kirim" }]));
-    const done = await executeRemoteJob({ chatId: 9, workerUrl: "https://w", secrets: job.secrets,
-      resume: { decision: "approve", snapshot: paused.approval.snapshot } }, platform);
+    const done = await runLoop(PROMPT, paused.approval.snapshot);
     expect(done.finalText).toMatch(/^⚠️ mergePullRequest yang kamu setujui GAGAL dijalankan: .*403.*izin write/);
     expect(done.finalText).toContain("review selesai");
   });
@@ -121,7 +154,7 @@ describe("reviewer independen", () => {
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "kelihatannya aman" }, { functionCall: { name: "mergePullRequest", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "reviewer menemukan data race, aku ga merge dulu" }]));
-    const data = await executeRemoteJob(job, platform);
+    const data = await runLoop();
     expect(data.approval).toBeUndefined();
     const blocked = fetchGeminiGenerate.mock.calls[2][2].at(-1).parts[0].functionResponse.response.content.error;
     expect(blocked).toMatch(/DIBLOKIR reviewer independen \(gemini\/m\): data race di tasksHandler/);
@@ -134,7 +167,7 @@ describe("reviewer independen", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "aman" }, { functionCall: { name: "mergePullRequest", args: PR } }]));
-    const data = await executeRemoteJob(job, platform);
+    const data = await runLoop();
     expect(data.approval.reason).toContain("reviewer independen (gemini/m): ✅ approve");
   });
 

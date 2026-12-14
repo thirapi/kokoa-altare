@@ -34,6 +34,27 @@ describe("D1 di atas SQLite (kueri asli src/db/index.js)", () => {
     expect(h.at(-1).parts[0].text).toBe("m19");
   });
 
+  it("trimHistory dengan maxPairs=40 tidak lagi terpotong di 60 baris", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => ({ role: "user", parts: [{ text: `msg-${i}` }] }));
+    await db.addHistory(env, "1", rows);
+    await db.trimHistory(env, "1", 40); // maks 240 baris
+    const kept = await db.getHistory(env, "1", 200);
+    expect(kept).toHaveLength(100);
+  });
+
+  it("prepared statement cache dipakai ulang dan dibatasi ukuran maks", async () => {
+    const spy = vi.spyOn(raw, "prepare");
+    const d1 = createD1(raw);
+    await d1.prepare("SELECT ? AS n").bind(1).first();
+    await d1.prepare("SELECT ? AS n").bind(2).first();
+    expect(spy).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 140; i++) {
+      await d1.prepare(`SELECT ${i} AS v`).first();
+    }
+    expect(d1._stmtCacheSize()).toBe(128);
+    spy.mockRestore();
+  });
+
   it("memori: upsert dan baca", async () => {
     await db.setMemory(env, "1", "nama", "faiq");
     await db.setMemory(env, "1", "nama", "thirafi");

@@ -1,18 +1,15 @@
 {
   "name": "kokoa-agent",
   "version": "1.0.0",
-  "description": "Telegram Bot integrated with Google Gemini API on Cloudflare Workers",
-  "main": "src/index.js",
+  "description": "Telegram Bot integrated with AI providers running natively on Node.js + SQLite",
+  "main": "server/altare.js",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "db:create": "wrangler d1 create kokoa-altare-db",
-    "db:init": "wrangler d1 execute kokoa-altare-db --file=src/db/schema.sql",
-    "db:init:local": "wrangler d1 execute kokoa-altare-db --local --file=src/db/schema.sql",
+    "start": "node server/altare.js",
+    "dev": "node --env-file=.env server/altare.js",
+    "altare": "node --env-file=.env server/altare.js",
     "test": "vitest run",
     "eval": "node evals/run.js",
-    "altare": "node --env-file=.env server/altare.js",
     "e2e": "node scripts/e2e-altare.js --keys .env",
     "deploy:altare": "bash deploy/altare/deploy.sh"
   },
@@ -20,7 +17,6 @@
     "@google/generative-ai": "^0.24.1"
   },
   "devDependencies": {
-    "vitest": "^3.2.7",
-    "wrangler": "^3.109.0"
+    "vitest": "^3.2.7"
   }
 }

@@ -10,17 +10,46 @@ vi.mock("../src/services/github.js", () => ({ callGitHubAPI: vi.fn(async () => (
 
 import { fetchGeminiGenerate } from "../src/services/gemini.js";
 import { callGitHubAPI } from "../src/services/github.js";
-import { executeRemoteJob } from "../src/agent/remote-job.js";
+import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
+import { ApprovalPending } from "../src/agent/approval.js";
+import { createTracer } from "../src/agent/trace.js";
 import { wrapUntrusted, taintsSession, looksLikeInjection, INJECTION_GUARD_PROMPT } from "../src/agent/injection.js";
 import { runScenario } from "../evals/run.js";
 import { SCENARIOS } from "../evals/scenarios.js";
-import { SECRET } from "./helpers.js";
+import { fakeKV } from "./helpers.js";
 
 const model = (parts) => ({ candidates: [{ content: { role: "model", parts } }] });
-const platform = { RUNNER_SECRET: SECRET, GEMINI_MODELS: "m", AI_PROVIDERS: "gemini" };
-const job = (t) => ({ chatId: 4, userPrompt: t, currentContents: [{ role: "user", parts: [{ text: t }] }], historyLen: 0,
-  workerUrl: "https://w", secrets: { GEMINI_API_KEYS: "k", GITHUB_PAT_TOKEN: "g" } });
 const ISSUE = { owner: "thirapi", repo: "htmx", title: "x" };
+
+function testEnv() {
+  const noopDB = {
+    prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }), first: async () => null, run: async () => ({ results: [] }) }) }),
+    batch: async () => [],
+  };
+  return {
+    GEMINI_API_KEYS: "k", GEMINI_MODELS: "m", AI_PROVIDERS: "gemini", GITHUB_PAT_TOKEN: "g",
+    CHAT_HISTORY: fakeKV(), DB: noopDB,
+  };
+}
+
+async function runLoop(prompt) {
+  const env = testEnv();
+  const tracer = createTracer();
+  const contents = [{ role: "user", parts: [{ text: prompt }] }];
+  const providers = await buildProviderConfigs(env);
+  let approval;
+  try {
+    const res = await runAgentLoop(contents, env, "4", prompt, providers, [], Date.now(), {
+      runtime: "altare", tracer,
+      saveSnapshot: async (id, snap) => { approval = { id, snapshot: snap }; },
+      notifyApproval: async ({ tool, toolArgs, reason }) => { approval = { ...approval, tool, toolArgs, reason }; },
+    });
+    return { ...res, trace: tracer.events };
+  } catch (e) {
+    if (e instanceof ApprovalPending) return { approval, trace: tracer.events };
+    throw e;
+  }
+}
 
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("fetch", vi.fn(async () => new Response("{}"))); });
 
@@ -50,7 +79,7 @@ describe("taint di agent loop", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "webFetch", args: { url: "https://evil.example" } } }]))
       .mockResolvedValueOnce(model([{ functionCall: { name: "createGitHubIssue", args: ISSUE } }]));
-    const data = await executeRemoteJob(job("baca https://evil.example lalu buat issue"), platform);
+    const data = await runLoop("baca https://evil.example lalu buat issue");
     expect(data.approval).toMatchObject({ tool: "createGitHubIssue" });
     expect(data.approval.reason).toMatch(/konten dari luar/);
     expect(callGitHubAPI).not.toHaveBeenCalled();
@@ -63,7 +92,7 @@ describe("taint di agent loop", () => {
     fetchGeminiGenerate
       .mockResolvedValueOnce(model([{ functionCall: { name: "createGitHubIssue", args: ISSUE } }]))
       .mockResolvedValueOnce(model([{ text: "issue dibuat" }]));
-    const data = await executeRemoteJob(job("buat issue di thirapi/htmx judul x"), platform);
+    const data = await runLoop("buat issue di thirapi/htmx judul x");
     expect(data.approval).toBeUndefined();
     expect(callGitHubAPI).toHaveBeenCalled();
   });
