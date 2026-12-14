@@ -29,6 +29,7 @@ function parseDotenv(text) {
 const dot = parseDotenv(readFileSync(keysPath, "utf8"));
 const keys = {
   GEMINI_API_KEYS: dot.GEMINI_API_KEYS || dot.GEMINI_API_KEY,
+  NVIDIA_API_KEY: dot.NVIDIA_API_KEY,
   GROQ_API_KEY: dot.GROQ_API_KEY,
   CEREBRAS_API_KEY: dot.CEREBRAS_API_KEY,
   OPENROUTER_API_KEY: dot.OPENROUTER_API_KEY,

@@ -15,10 +15,11 @@ Urutan dicoba sesuai `AI_PROVIDERS` di `config.json`; provider tanpa key dilewat
 
 | Provider | Env key |
 |---|---|
-| Gemini | `GEMINI_API_KEYS` |
-| Cerebras | `CEREBRAS_API_KEY` |
+| NVIDIA NIM (Nemotron) | `NVIDIA_API_KEY` |
 | OpenRouter (model `:free`) | `OPENROUTER_API_KEY` |
 | Groq | `GROQ_API_KEY` + `GROQ_ENABLED=true` |
+| Gemini | `GEMINI_API_KEYS` |
+| Cerebras | `CEREBRAS_API_KEY` |
 
 ## Perintah lokal & deploy
 

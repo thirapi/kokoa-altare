@@ -45,5 +45,7 @@ describe("model ringan untuk obrolan ringan", () => {
     expect(out[1].models).toEqual(["gpt-oss-120b"]);
     expect(preferLightModels([{ name: "g", models: ["gemini-3.6-flash"] }])[0].models).toEqual(["gemini-3.6-flash"]);
     expect(preferLightModels([{ name: "q", models: ["llama-3.3-70b", "llama-3.1-8b-instant"] }])[0].models[0]).toBe("llama-3.1-8b-instant");
+    expect(preferLightModels([{ name: "n", models: ["nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-bolt-e4b"] }])[0].models)
+      .toEqual(["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-bolt-e4b", "nvidia/nemotron-3.5-super-vl-120b-a12b"]);
   });
 });

@@ -286,11 +286,12 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               break;
             }
 
-            // Kuota free-tier Gemini & Groq (TPM per-model) bersifat per-model: ganti key
-            // saja tidak membantu kalau modelnya sama; skip modelnya agar model lain tetap dicoba.
-            if ((name === 'gemini' || name === 'groq') && (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("GROQ_RATE_LIMIT") || errMsg.includes("429"))) {
+            // Kuota free-tier & rate limit per-model: ganti key tidak membantu kalau
+            // modelnya sama; skip modelnya agar model lain di provider yang sama tetap dicoba.
+            if (["gemini", "groq", "nvidia", "openrouter"].includes(name)
+              && (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("GROQ_RATE_LIMIT") || errMsg.includes("429"))) {
               blacklistedModels.add(model);
-              if (name === 'groq') {
+              if (name !== 'gemini') {
                 const retryMatch = errMsg.match(/try again in (\d+(?:\.\d+)?)s/i);
                 const parsed = retryMatch ? Math.ceil(Number(retryMatch[1])) + 2 : 35;
                 const ttl = Math.min(90, Math.max(15, parsed));

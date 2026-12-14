@@ -1,7 +1,7 @@
 // Konfigurasi provider AI (urutan, key, model). Dipisah dari handlers/message.js.
 import { fetchGeminiGenerate } from "../services/gemini.js";
 import { fetchGroqGenerate } from "../services/groq.js";
-import { fetchOpenRouterGenerate, fetchCerebrasGenerate } from "../services/openai-compat.js";
+import { fetchOpenRouterGenerate, fetchCerebrasGenerate, fetchNvidiaGenerate } from "../services/openai-compat.js";
 import { getValidModelsForProvider } from "./models-discovery.js";
 
 export async function buildProviderConfigs(env) {
@@ -11,7 +11,7 @@ export async function buildProviderConfigs(env) {
     const key = env.GEMINI_API_KEYS.split(",")[0].trim();
     const models = await getValidModelsForProvider(
       "gemini", key,
-      env.GEMINI_MODELS || "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview",
+      env.GEMINI_MODELS || "gemini-4-hydrogen,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3-flash-preview",
       env
     );
     configs.push({
@@ -45,7 +45,7 @@ export async function buildProviderConfigs(env) {
     const key = env.OPENROUTER_API_KEY.split(",")[0].trim();
     const models = await getValidModelsForProvider(
       "openrouter", key,
-      env.OPENROUTER_MODELS || "openrouter/free,openai/gpt-oss-20b:free,openai/gpt-oss-120b:free",
+      env.OPENROUTER_MODELS || "openrouter/free,nvidia/nemotron-3-super-120b-a12b:free,openai/gpt-oss-120b:free,openai/gpt-oss-20b:free",
       env
     );
     configs.push({
@@ -53,6 +53,21 @@ export async function buildProviderConfigs(env) {
       keys: env.OPENROUTER_API_KEY.split(",").map((k) => k.trim()),
       models,
       callAI: fetchOpenRouterGenerate,
+    });
+  }
+
+  if (env.NVIDIA_API_KEY) {
+    const key = env.NVIDIA_API_KEY.split(",")[0].trim();
+    const models = await getValidModelsForProvider(
+      "nvidia", key,
+      env.NVIDIA_MODELS || "nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-bolt-e4b,nvidia/nemotron-3-ultra-550b-a55b",
+      env
+    );
+    configs.push({
+      name: "nvidia",
+      keys: env.NVIDIA_API_KEY.split(",").map((k) => k.trim()),
+      models,
+      callAI: fetchNvidiaGenerate,
     });
   }
 
@@ -85,7 +100,7 @@ export async function buildProviderConfigs(env) {
 export function preferLightModels(configs) {
   return configs.map((c) => {
     // Cocokkan sebagai segmen nama utuh: "gemini" tidak boleh terbaca "mini".
-    const light = c.models.filter((m) => /(^|[-_/.:])(lite|mini|nano|small|instant|8b)([-_/.:]|$)/i.test(m));
+    const light = c.models.filter((m) => /(^|[-_/.:])(lite|mini|nano|small|instant|8b|bolt|lightning)([-_/.:]|$)/i.test(m));
     if (!light.length) return c;
     return { ...c, models: [...light, ...c.models.filter((m) => !light.includes(m))] };
   });

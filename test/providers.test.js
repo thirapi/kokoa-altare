@@ -10,7 +10,7 @@ vi.mock("../src/db/index.js", async () => {
 });
 
 import { buildProviderConfigs } from "../src/handlers/message.js";
-import { fetchCerebrasGenerate } from "../src/services/openai-compat.js";
+import { fetchCerebrasGenerate, fetchNvidiaGenerate } from "../src/services/openai-compat.js";
 import { fetchGroqGenerate } from "../src/services/groq.js";
 import { fakeKV } from "./helpers.js";
 
@@ -32,6 +32,11 @@ describe("buildProviderConfigs", () => {
   it("Cerebras aktif bila CEREBRAS_API_KEY ada", async () => {
     const cfgs = await buildProviderConfigs(env({ CEREBRAS_API_KEY: "a,b", CEREBRAS_MODELS: "gpt-oss-120b" }));
     expect(cfgs.find((c) => c.name === "cerebras")).toMatchObject({ keys: ["a", "b"] });
+  });
+
+  it("NVIDIA NIM aktif bila NVIDIA_API_KEY ada", async () => {
+    const cfgs = await buildProviderConfigs(env({ NVIDIA_API_KEY: "nv1", NVIDIA_MODELS: "nvidia/nemotron-3.5-lightning-30b-a3b" }));
+    expect(cfgs.find((c) => c.name === "nvidia")).toMatchObject({ keys: ["nv1"], models: ["nvidia/nemotron-3.5-lightning-30b-a3b"] });
   });
 
   it("urutan mengikuti AI_PROVIDERS; provider yang tidak disebut ditaruh PALING BELAKANG", async () => {
@@ -67,5 +72,23 @@ describe("fetchGroqGenerate", () => {
     expect(init.headers.Authorization).toBe("Bearer gk");
     expect(JSON.parse(init.body).model).toBe("openai/gpt-oss-20b");
     expect(res.candidates[0].content.parts[0]).toEqual({ functionCall: { name: "webSearch", args: { query: "hiroshima" } } });
+  });
+});
+
+describe("fetchNvidiaGenerate", () => {
+  it("memanggil endpoint NVIDIA NIM dengan key & mengonversi tool call ke format Gemini", async () => {
+    const res = await fetchNvidiaGenerate("nvidia/nemotron-3.5-lightning-30b-a3b", "nvapi-k", contents, { CHAT_HISTORY: fakeKV() }, "1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(init.headers.Authorization).toBe("Bearer nvapi-k");
+    const body = JSON.parse(init.body);
+    expect(body.model).toBe("nvidia/nemotron-3.5-lightning-30b-a3b");
+    expect(body.max_tokens).toBe(4096);
+    expect(res.candidates[0].content.parts[0]).toEqual({ functionCall: { name: "webSearch", args: { query: "hiroshima" } } });
+  });
+
+  it("error HTTP diberi prefix NVIDIA_API_ERROR + status", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("rate limited", { status: 429 }));
+    await expect(fetchNvidiaGenerate("m", "k", contents, { CHAT_HISTORY: fakeKV() }, "1")).rejects.toThrow("NVIDIA_API_ERROR: 429");
   });
 });

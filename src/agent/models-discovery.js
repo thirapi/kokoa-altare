@@ -54,6 +54,21 @@ export async function fetchLiveCerebrasModels(apiKey) {
   }
 }
 
+export async function fetchLiveNvidiaModels(apiKey) {
+  try {
+    const res = await fetch("https://integrate.api.nvidia.com/v1/models", {
+      headers: { "Authorization": `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data.data || [])
+      .map((m) => m.id)
+      .filter((id) => id && !/embed|safety|guard|rerank|parse|ocr|deplot|kosmos|whisper|riva/i.test(id));
+  } catch (_) {
+    return null;
+  }
+}
+
 export async function getValidModelsForProvider(providerName, apiKey, defaultModelsStr, env) {
   const fallbackModels = defaultModelsStr.split(",").map((m) => m.trim()).filter(Boolean);
   if (!apiKey || !env?.CHAT_HISTORY) return fallbackModels;
@@ -73,19 +88,29 @@ export async function getValidModelsForProvider(providerName, apiKey, defaultMod
     liveModels = await fetchLiveGeminiModels(apiKey);
   } else if (providerName === "cerebras") {
     liveModels = await fetchLiveCerebrasModels(apiKey);
+  } else if (providerName === "nvidia") {
+    liveModels = await fetchLiveNvidiaModels(apiKey);
   }
 
   if (liveModels && liveModels.length > 0) {
-    // Gemini: saring daftar konfigurasi dengan yang benar-benar hidup.
-    // Model pensiun (mis. gemini-2.5-flash) otomatis terbuang tanpa perlu
-    // update kode. Kalau irisannya kosong, pakai fallback (rotasi 404 yang urus).
-    if (providerName === "gemini" || providerName === "cerebras" || providerName === "groq") {
+    if (providerName === "gemini" || providerName === "cerebras" || providerName === "groq" || providerName === "nvidia") {
       const alive = fallbackModels.filter((m) => liveModels.includes(m));
       if (alive.length > 0) {
         try {
           await env.CHAT_HISTORY.put(cacheKey, JSON.stringify(alive), { expirationTtl: 86400 });
         } catch (_) {}
         return alive;
+      }
+      return fallbackModels;
+    }
+    if (providerName === "openrouter") {
+      const preferred = fallbackModels.filter((m) => m === "openrouter/free" || liveModels.includes(m));
+      const merged = [...new Set([...preferred, ...liveModels])].slice(0, 8);
+      if (merged.length > 0) {
+        try {
+          await env.CHAT_HISTORY.put(cacheKey, JSON.stringify(merged), { expirationTtl: 86400 });
+        } catch (_) {}
+        return merged;
       }
       return fallbackModels;
     }

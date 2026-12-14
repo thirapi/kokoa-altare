@@ -57,7 +57,19 @@ export async function postChatCompletions(url, headers, payload, errorPrefix, ti
 export async function fetchOpenRouterGenerate(model, key, contents, env, chatId) {
   const payload = await buildOpenAIPayload(model, contents, env, chatId);
   const data = await postChatCompletions("https://openrouter.ai/api/v1/chat/completions",
-    { Authorization: `Bearer ${key}` }, payload, "OPENROUTER_API_ERROR", providerTimeoutMs(env));
+    {
+      Authorization: `Bearer ${key}`,
+      "HTTP-Referer": "https://github.com/thirapi/kokoa-altare",
+      "X-Title": "Cocoa",
+    }, payload, "OPENROUTER_API_ERROR", providerTimeoutMs(env));
+  return convertGroqResponse(data);
+}
+
+// ---- NVIDIA NIM (Nemotron dkk, https://integrate.api.nvidia.com/v1) ----
+export async function fetchNvidiaGenerate(model, key, contents, env, chatId) {
+  const payload = await buildOpenAIPayload(model, contents, env, chatId);
+  const data = await postChatCompletions("https://integrate.api.nvidia.com/v1/chat/completions",
+    { Authorization: `Bearer ${key}` }, { ...payload, max_tokens: 4096 }, "NVIDIA_API_ERROR", providerTimeoutMs(env));
   return convertGroqResponse(data);
 }
 
