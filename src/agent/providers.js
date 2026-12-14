@@ -30,7 +30,7 @@ export async function buildProviderConfigs(env) {
     const key = env.GROQ_API_KEY.split(",")[0].trim();
     const models = await getValidModelsForProvider(
       "groq", key,
-      env.GROQ_MODELS || "openai/gpt-oss-20b,openai/gpt-oss-120b",
+      env.GROQ_MODELS || "openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b",
       env
     );
     configs.push({

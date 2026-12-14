@@ -73,4 +73,20 @@ describe("failover provider", () => {
     expect(geoBlocked).not.toHaveBeenCalled();
     expect(ok).toHaveBeenCalledTimes(1);
   });
+
+  it("Groq 429 rate limit -> skip model saja (key tidak di-cooldown), catat slow_model, lanjut ke model Groq berikutnya", async () => {
+    const env = baseEnv();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const callAI = vi.fn(async (model) => {
+      if (model === "openai/gpt-oss-20b") {
+        throw new Error("GROQ_RATE_LIMIT: 429 - Rate limit reached. Please try again in 25.5s.");
+      }
+      return text("ok dari 120b");
+    });
+    const res = await run(env, [{ name: "groq", keys: ["gsk_only_one"], models: ["openai/gpt-oss-20b", "openai/gpt-oss-120b"], callAI }]);
+    expect(res.finalText).toBe("ok dari 120b");
+    expect(callAI.mock.calls.map((c) => c[0])).toEqual(["openai/gpt-oss-20b", "openai/gpt-oss-120b"]);
+    expect([...env.CHAT_HISTORY.store.keys()].filter((k) => k.startsWith("cooldown:"))).toEqual([]);
+    expect(env.CHAT_HISTORY.store.has("slow_model:groq:openai/gpt-oss-20b")).toBe(true);
+  });
 });

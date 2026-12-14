@@ -457,7 +457,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
     tools = tools.filter(tool => !isRepoTool(tool.function.name));
   }
 
-  const { kept, evicted } = fitMessagesForBudget(systemMessage, messages, tools);
+  const { kept, evicted } = fitMessagesForBudget(systemMessage, messages, tools, 4500);
   let convMessages = kept;
 
   // Summarizing compaction: ringkas pesan lama yang terbuang agar konteks tidak hilang total.
@@ -479,7 +479,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
     // Groq free tier (on_demand, TPM 8000) menagih max_tokens yang
     // DIDEKLARASIKAN, bukan yang dipakai. 16384 di sini = auto-413.
     // Agent loop hanya butuh thought pendek + tool call → 2048 cukup.
-    max_tokens: 2048,
+    max_tokens: 1536,
   });
 
   const sendOnce = async (payload, timeoutMs = providerTimeoutMs(env)) => {
@@ -551,7 +551,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
 
 export async function checkGroqQuota(env) {
   const keys = (env.GROQ_API_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-  const models = (env.GROQ_MODELS || "openai/gpt-oss-20b,openai/gpt-oss-120b")
+  const models = (env.GROQ_MODELS || "openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b")
     .split(",")
     .map(m => m.trim())
     .filter(Boolean);

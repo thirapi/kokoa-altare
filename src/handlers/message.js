@@ -286,12 +286,16 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               break;
             }
 
-            // Kuota Gemini free-tier itu per-MODEL-per-project (lihat quotaId
-            // GenerateRequestsPerDayPerProjectPerModel): ganti key tidak membantu,
-            // semua key 429 juga. Langsung skip modelnya agar tidak membakar iterasi
-            // dan tidak menendang seluruh provider (model lain masih punya kuota sendiri).
-            if (name === 'gemini' && (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("429"))) {
+            // Kuota free-tier Gemini & Groq (TPM per-model) bersifat per-model: ganti key
+            // saja tidak membantu kalau modelnya sama; skip modelnya agar model lain tetap dicoba.
+            if ((name === 'gemini' || name === 'groq') && (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("GROQ_RATE_LIMIT") || errMsg.includes("429"))) {
               blacklistedModels.add(model);
+              if (name === 'groq') {
+                const retryMatch = errMsg.match(/try again in (\d+(?:\.\d+)?)s/i);
+                const parsed = retryMatch ? Math.ceil(Number(retryMatch[1])) + 2 : 35;
+                const ttl = Math.min(90, Math.max(15, parsed));
+                await env.CHAT_HISTORY.put(`slow_model:${name}:${model}`, "1", { expirationTtl: ttl }).catch(() => {});
+              }
               break;
             }
 
