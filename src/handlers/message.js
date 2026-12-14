@@ -63,6 +63,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   const toolCache = new Map();
   let selfReflectionRun = false;
   let emptyOutputRetries = 0;
+  let workflowDispatched = false;
   let filesModified = false;
   const agentMode = await resolveAgentMode(env, chatId).catch(() => 'build');
   // Scope pesan terakhir: 'general' = permintaan umum (bukan kode/repo).
@@ -420,6 +421,11 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             tracer.add("blocked", name, { ok: false, note: "scope umum", args: summarizeArgs(args) });
             return { error: `pesan terakhir user adalah permintaan umum, bukan tugas kode/repo — tool "${name}" diblokir. kerjakan HANYA permintaan terakhir user; jangan lanjutkan tugas lama dari riwayat chat. kalau user memang mau tugas repo/kode, minta mereka menyatakannya eksplisit.` };
           }
+          // Setelah triggerDeveloperWorkflow berhasil di giliran ini, jangan polling checkWorkflowStatus berulang kali.
+          if (name === 'checkWorkflowStatus' && workflowDispatched) {
+            tracer.add("blocked", name, { ok: false, note: "post-dispatch" });
+            return { error: "Workflow baru saja dipicu dan berjalan asinkron di latar belakang — JANGAN panggil checkWorkflowStatus di giliran ini. Langsung kabari user bahwa proses sudah dimulai." };
+          }
           // Jangan minta izin merge sebelum review: diff harus sudah dibaca di langkah sebelumnya.
           if (name === 'mergePullRequest' && !prDiffReviewedBefore(currentContents.slice(0, -1), args || {})) {
             console.warn(`[Merge Guard] merge PR ${args?.pull_number} ditolak: belum ada review`);
@@ -519,6 +525,9 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           tracer.add("tool", name, { ok: res.ok, ms: Date.now() - tTool, args: summarizeArgs(args), error: res.ok ? undefined : String(res.error).slice(0, 160) });
           if (res.ok && modifiesRepoFiles(name)) {
             filesModified = true;
+          }
+          if (res.ok && name === 'triggerDeveloperWorkflow') {
+            workflowDispatched = true;
           }
           if (!res.ok) {
             console.error(`Tool "${name}" gagal:`, res.error);

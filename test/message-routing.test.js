@@ -124,6 +124,20 @@ describe("processMessage di Altare", () => {
     expect(db.releaseChatLock).toHaveBeenCalledWith(env, "5");
     expect(db.saveTaskTrace.mock.calls[0][1].status).toBe("cancelled");
   });
+
+  it("setelah triggerDeveloperWorkflow sukses: tidak memicu self-reflection dan memblokir polling checkWorkflowStatus", async () => {
+    fetchGeminiGenerate
+      .mockResolvedValueOnce(call("triggerDeveloperWorkflow", { target_repo: "o/r", instruction: "bikin fitur" }))
+      .mockResolvedValueOnce(call("checkWorkflowStatus", {}))
+      .mockResolvedValueOnce(text("udah aku delegasiin ke GitHub Actions ya!"));
+
+    await processMessage(msg("bikin fitur baru di repo o/r"), env);
+    // Hanya 1x panggilan GitHub API (repository_dispatch); checkWorkflowStatus tidak memanggil GitHub API!
+    expect(callGitHubAPI).toHaveBeenCalledTimes(1);
+    // Hanya 3 LLM call (tidak ada extra LLM call dari self-reflection!)
+    expect(fetchGeminiGenerate).toHaveBeenCalledTimes(3);
+    expect(sentTexts().some((t) => t.includes("GitHub Actions"))).toBe(true);
+  });
 });
 
 describe("notifikasi proses", () => {

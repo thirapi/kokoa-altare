@@ -106,6 +106,8 @@ describe("harness", () => {
     expect(isWriteTool("webSearch")).toBe(false);
     expect(modifiesRepoFiles("remember")).toBe(false);
     expect(modifiesRepoFiles("createOrUpdateFile")).toBe(true);
+    expect(modifiesRepoFiles("triggerDeveloperWorkflow")).toBe(false);
+    expect(isWriteTool("triggerDeveloperWorkflow")).toBe(true);
   });
 });
 

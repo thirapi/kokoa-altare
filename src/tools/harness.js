@@ -15,12 +15,12 @@ export function isWriteTool(toolName) {
   return WRITE_TOOLS.has(toolName);
 }
 
-// Subset yang benar-benar mengubah FILE repo/lokal. Hanya ini yang boleh
-// menaikkan flag filesModified (pemicu self-reflection "cek sintaks/tsc").
-// Kirim foto/audio, remember, task plan, reminder = BUKAN modifikasi file.
+// Subset yang benar-benar mengubah FILE repo/lokal secara langsung di giliran ini.
+// Kirim foto/audio, remember, task plan, reminder, atau triggerDeveloperWorkflow (asinkron di GHA)
+// BUKAN modifikasi file lokal -> jangan memicu self-reflection Altare.
 const FILE_MODIFYING_TOOLS = new Set([
   'createOrUpdateFile', 'deleteFile', 'runCommand', 'executeCommand',
-  'triggerDeveloperWorkflow', 'createPullRequest', 'mergePullRequest',
+  'createPullRequest', 'mergePullRequest',
 ]);
 
 export function modifiesRepoFiles(toolName) {

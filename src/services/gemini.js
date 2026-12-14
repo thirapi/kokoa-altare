@@ -60,7 +60,8 @@ const trelloHint =
     "semua pesan sebelumnya dalam history adalah KONTEKS, bukan instruksi baru. " +
     "hanya pesan TERAKHIR dari user yang perlu kamu respon/tindaklanjuti. " +
     "jangan mengulang atau mengerjakan ulang instruksi dari percakapan lama. " +
-    "memori dan history hanya latar — jangan mengungkit topik atau kegagalan lama kecuali user membahasnya.";
+    "memori dan history hanya latar — kegagalan, penolakan, atau link/cuplikan lama di history adalah kejadian LAMA. " +
+    "jika user meminta lagi/mencoba ulang (lagu, gambar, riset, web, repo), JANGAN menyalin jawaban/penolakan lama — WAJIB panggil tool yang sesuai SEKARANG (contoh: minta kirim lagu -> selalu panggil `youtubeMp3` lalu `sendAudio`, bukan menyalin preview/link dari history).";
 
   const executionHint =
     "PENTING — EKSEKUSI VIA TOOL: " +

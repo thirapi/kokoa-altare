@@ -268,7 +268,11 @@ export async function executeTool(name, args, env, chatId) {
       const msg = mode === "analysis"
         ? "oke, aku kirim tim analis ke repo itu ya. nanti hasilnya aku kirim ke sini kalo udah selesai!"
         : "Workflow pengembangan berhasil dipicu di GitHub Actions. Proses ini akan berjalan di latar belakang (Ubuntu Runner). Aku akan memberikan notifikasi setelah tugas selesai atau jika ada perkembangan lebih lanjut.";
-      return { message: msg };
+      return {
+        message: msg,
+        async_dispatched: true,
+        next_action: "SELESAI untuk giliran ini: JANGAN panggil checkWorkflowStatus atau tool repo lainnya sekarang. Langsung kabari user bahwa pekerjaan sedang berjalan asinkron di GitHub Actions dan hasilnya akan dikirim otomatis saat selesai.",
+      };
     }
     case "checkWorkflowStatus": {
       // Workflow selalu jalan di repo "command center" (bukan repo target),

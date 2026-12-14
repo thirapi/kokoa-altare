@@ -1,7 +1,8 @@
 // Runner eval: node evals/run.js [--only id1,id2] [--repeat N]
 // Butuh key provider di env (GEMINI_API_KEYS / CEREBRAS_API_KEY / OPENROUTER_API_KEY / ...).
 // Tool dijalankan TIRUAN: tidak ada efek ke GitHub/Telegram/web.
-import { appendFileSync, writeFileSync, readFileSync } from "fs";
+import { appendFileSync, writeFileSync, readFileSync, realpathSync } from "fs";
+import { pathToFileURL } from "url";
 import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
 import { ApprovalPending } from "../src/agent/approval.js";
 import { createTracer } from "../src/agent/trace.js";
@@ -118,6 +119,7 @@ async function main() {
   if (score < min) process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const entryHref = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
+if (import.meta.url === entryHref) {
   main().catch((e) => { console.error(e); process.exit(1); });
 }
