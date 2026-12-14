@@ -11,6 +11,7 @@ vi.mock("../src/db/index.js", async () => {
 
 import { buildProviderConfigs } from "../src/handlers/message.js";
 import { fetchCerebrasGenerate } from "../src/services/openai-compat.js";
+import { fetchGroqGenerate } from "../src/services/groq.js";
 import { fakeKV } from "./helpers.js";
 
 const contents = [{ role: "user", parts: [{ text: "cariin berita terbaru soal hiroshima" }] }];
@@ -55,5 +56,16 @@ describe("fetchCerebrasGenerate", () => {
   it("error HTTP diberi prefix + status (agar rotasi key/model bekerja)", async () => {
     fetchMock.mockResolvedValueOnce(new Response("rate limited", { status: 429 }));
     await expect(fetchCerebrasGenerate("m", "k", contents, { CHAT_HISTORY: fakeKV() }, "1")).rejects.toThrow("CEREBRAS_API_ERROR: 429");
+  });
+});
+
+describe("fetchGroqGenerate", () => {
+  it("memanggil endpoint Groq tanpa ReferenceError dan mengonversi tool call ke format Gemini", async () => {
+    const res = await fetchGroqGenerate("openai/gpt-oss-20b", "gk", contents, { CHAT_HISTORY: fakeKV() }, "1");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.groq.com/openai/v1/chat/completions");
+    expect(init.headers.Authorization).toBe("Bearer gk");
+    expect(JSON.parse(init.body).model).toBe("openai/gpt-oss-20b");
+    expect(res.candidates[0].content.parts[0]).toEqual({ functionCall: { name: "webSearch", args: { query: "hiroshima" } } });
   });
 });

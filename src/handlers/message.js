@@ -187,6 +187,10 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     for (const provider of providerConfigs) {
       if (failedProviders.has(provider.name)) continue;
       if (Date.now() - startTime > maxTime) break;
+      if (providerConfigs.length > 1 && await env.CHAT_HISTORY.get(`cooldown_provider:${provider.name}`).catch(() => null)) {
+        failedProviders.add(provider.name);
+        continue;
+      }
 
       const { name, keys, models, callAI } = provider;
       const blacklistedModels = new Set();
@@ -298,6 +302,12 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               blacklistedModels.add(model);
               await env.CHAT_HISTORY.put(`slow_model:${name}:${model}`, "1", { expirationTtl: 300 }).catch(() => {});
               break;
+            }
+
+            // Geo-block / precondition error = ditolak di level IP/region untuk seluruh provider.
+            if (/User location is not supported|FAILED_PRECONDITION/i.test(errMsg)) {
+              await env.CHAT_HISTORY.put(`cooldown_provider:${name}`, "1", { expirationTtl: 3600 }).catch(() => {});
+              break outerLoop;
             }
 
             // 402 / payment_required = kuota akun habis: key tidak berguna sampai diisi ulang.

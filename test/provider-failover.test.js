@@ -48,4 +48,29 @@ describe("failover provider", () => {
     expect(dead).toHaveBeenCalledTimes(1);
     expect(env.CHAT_HISTORY.store.has("cooldown:-habis")).toBe(true);
   });
+
+  it("geo-block (FAILED_PRECONDITION) -> lewati sisa model, cooldown provider, langsung pindah ke provider berikutnya", async () => {
+    const env = baseEnv();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const geoBlocked = vi.fn(async () => {
+      throw new Error('Gemini API Error: 400 - {"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}');
+    });
+    const ok = vi.fn(async () => text("ok dari groq"));
+    const providers = [
+      { name: "gemini", keys: ["k1"], models: ["m1", "m2", "m3"], callAI: geoBlocked },
+      { name: "groq", keys: ["g1"], models: ["g-model"], callAI: ok },
+    ];
+    const res = await run(env, providers);
+    expect(res.finalText).toBe("ok dari groq");
+    expect(geoBlocked).toHaveBeenCalledTimes(1);
+    expect(env.CHAT_HISTORY.store.has("cooldown_provider:gemini")).toBe(true);
+
+    // Pesan berikutnya langsung skip gemini tanpa call lagi
+    geoBlocked.mockClear();
+    ok.mockClear();
+    const res2 = await run(env, providers);
+    expect(res2.finalText).toBe("ok dari groq");
+    expect(geoBlocked).not.toHaveBeenCalled();
+    expect(ok).toHaveBeenCalledTimes(1);
+  });
 });

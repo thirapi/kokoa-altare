@@ -4,7 +4,7 @@ import { INJECTION_GUARD_PROMPT } from "../agent/injection.js";
 import { githubTools, trelloTools } from "../tools/definitions.js";
 import { compactWithEvicted, evictedToText, buildSummaryMessage, buildEvictedNoteMessage } from "../agent/compaction.js";
 import { withNetworkRetry } from "../utils/net.js";
-import { detectScope, isRepoTool, recentUserTexts } from "../agent/scope.js";
+import { detectScope, extractLatestUserText, isRepoTool, recentUserTexts } from "../agent/scope.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
 import { getRecentMemories } from "../db/index.js";

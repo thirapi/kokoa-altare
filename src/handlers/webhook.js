@@ -334,8 +334,13 @@ export async function handleWebhook(request, env, ctx) {
           await markUpdateSeen(env, chatId, updateId);
           const geminiKeys = (env.GEMINI_API_KEYS || "").split(",").map((k) => k.trim()).filter(Boolean);
           const groqKeys = (env.GROQ_API_KEY || "").split(",").map((k) => k.trim()).filter(Boolean);
-          const allKeys = [...geminiKeys, ...groqKeys];
-          const deletePromises = allKeys.map(key => env.CHAT_HISTORY.delete(`cooldown:${key.slice(-6)}`));
+          const cerebrasKeys = (env.CEREBRAS_API_KEY || "").split(",").map((k) => k.trim()).filter(Boolean);
+          const openrouterKeys = (env.OPENROUTER_API_KEY || "").split(",").map((k) => k.trim()).filter(Boolean);
+          const allKeys = [...geminiKeys, ...groqKeys, ...cerebrasKeys, ...openrouterKeys];
+          const deletePromises = [
+            ...allKeys.map(key => env.CHAT_HISTORY.delete(`cooldown:${key.slice(-6)}`)),
+            ...["gemini", "cerebras", "openrouter", "groq"].map(p => env.CHAT_HISTORY.delete(`cooldown_provider:${p}`)),
+          ];
           await Promise.all([
             ...deletePromises,
             releaseChatLock(env, chatId),
