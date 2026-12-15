@@ -65,6 +65,8 @@ function runYtDlp(videoId, outDir) {
     const args = [
       "--no-playlist",
       "--no-progress",
+      "--js-runtimes", `node:${process.execPath}`,
+      "--remote-components", "ejs:github",
       "--match-filter", `duration <= ${MAX_DURATION} & !is_live`,
       "-f", "bestaudio/best",
       "-x", "--audio-format", "mp3", "--audio-quality", BITRATE, // yt-dlp memanggil ffmpeg
