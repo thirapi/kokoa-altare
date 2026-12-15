@@ -5,6 +5,7 @@
   const refMap = new Map();
   let overlayState = null;
   let hideTimer = null;
+  let busyTimer = null;
   let lastCursorPos = { x: Math.round(window.innerWidth * 0.5), y: Math.round(window.innerHeight * 0.3) };
 
   const INTERACTIVE_SELECTOR = [
@@ -49,7 +50,24 @@
         }
         .frame {
           position: fixed; inset: 0; pointer-events: none;
-          box-shadow: inset 0 0 0 2px var(--cocoa);
+          box-shadow: inset 0 0 0 2px var(--cocoa), inset 0 0 14px rgba(138, 75, 42, 0.12);
+        }
+        @keyframes cocoaBreathe {
+          0%, 100% { opacity: 0.45; }
+          50% { opacity: 1; }
+        }
+        .frame-glow {
+          position: fixed; inset: 0; pointer-events: none;
+          box-shadow:
+            inset 0 0 20px 2px rgba(138, 75, 42, 0.24),
+            inset 0 0 44px rgba(138, 75, 42, 0.10);
+          opacity: 0;
+          transition: opacity 260ms ease;
+          will-change: opacity;
+        }
+        .root[data-busy="true"] .frame-glow {
+          opacity: 0.75;
+          animation: cocoaBreathe 3.4s ease-in-out infinite;
         }
         .pill {
           position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
@@ -137,12 +155,14 @@
         }
         .ap-session:hover { background: var(--cocoa-wash); }
         @media (prefers-reduced-motion: reduce) {
-          .cursor, .cursor-press, .highlight-box { transition: none; }
+          .cursor, .cursor-press, .highlight-box, .frame-glow { transition: none; }
           .ripple.active { animation: none; }
+          .root[data-busy="true"] .frame-glow { animation: none; opacity: 0.7; }
         }
       </style>
       <div class="root">
         <div class="frame"></div>
+        <div class="frame-glow" aria-hidden="true"></div>
         <div class="highlight-box"></div>
         <div class="ripple"></div>
         <div class="cursor" aria-hidden="true">
@@ -192,6 +212,7 @@
           removeOverlay();
         } else {
           showStatus(decision === "approve_session" ? "Auto-sesi aktif, melanjutkan..." : "Diizinkan, melanjutkan...", 8000);
+          setBusy(true);
         }
         chrome.runtime.sendMessage({ type: "BROWSER_APPROVAL_DECISION", approvalId, decision }).catch(() => {});
       });
@@ -201,6 +222,7 @@
     overlayState = {
       host,
       shadow,
+      root: shadow.querySelector(".root"),
       statusText: shadow.querySelector(".status-text"),
       cursor: shadow.querySelector(".cursor"),
       highlight: shadow.querySelector(".highlight-box"),
@@ -216,10 +238,23 @@
       clearTimeout(hideTimer);
       hideTimer = null;
     }
+    if (busyTimer) {
+      clearTimeout(busyTimer);
+      busyTimer = null;
+    }
     if (overlayState?.host) {
       overlayState.host.remove();
     }
     overlayState = null;
+  }
+
+  function setBusy(busy) {
+    if (busyTimer) {
+      clearTimeout(busyTimer);
+      busyTimer = null;
+    }
+    if (!overlayState?.root) return;
+    overlayState.root.dataset.busy = busy ? "true" : "false";
   }
 
   function showStatus(text, autoHideMs = 10000) {
@@ -380,6 +415,7 @@
         clearTimeout(hideTimer);
         hideTimer = null;
       }
+      setBusy(false);
       ov.statusText.textContent = "Menunggu izin kamu...";
       ov.approvalCard.dataset.approvalId = String(params.approvalId || "");
       ov.approvalSummary.textContent = String(params.summary || params.tool || "Aksi browser");
@@ -390,6 +426,7 @@
         try {
           const el = getElByRef(params.args.ref);
           const { rect } = await glideCursorTo(el, "Menunggu izin kamu...");
+          setBusy(false);
           if (hideTimer) {
             clearTimeout(hideTimer);
             hideTimer = null;
@@ -410,97 +447,124 @@
 
     if (action === "read_page") {
       showStatus(params.statusText || "Membaca elemen halaman...", 6000);
-      return takeSnapshot();
+      setBusy(true);
+      try {
+        return takeSnapshot();
+      } finally {
+        busyTimer = setTimeout(() => setBusy(false), 900);
+      }
     }
 
     if (action === "click") {
       const el = getElByRef(params.ref);
       const label = params.description || (el.innerText || el.getAttribute("aria-label") || params.ref).trim().slice(0, 35);
-      const { x, y } = await glideCursorTo(el, `Mengklik: ${label}`);
-      await playRipple(x, y);
-      el.focus?.();
-      for (const evType of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-        el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      showStatus(`Mengklik: ${label}`, 12000);
+      setBusy(true);
+      try {
+        const { x, y } = await glideCursorTo(el, `Mengklik: ${label}`);
+        await playRipple(x, y);
+        el.focus?.();
+        for (const evType of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+          el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        }
+        el.click();
+        await new Promise((r) => setTimeout(r, 400));
+        showStatus("Klik selesai", 4000);
+        return { clicked: params.ref, ...takeSnapshot() };
+      } finally {
+        setBusy(false);
       }
-      el.click();
-      await new Promise((r) => setTimeout(r, 400));
-      showStatus("Klik selesai", 4000);
-      return { clicked: params.ref, ...takeSnapshot() };
     }
 
     if (action === "type") {
       const el = getElByRef(params.ref);
       const text = String(params.text ?? "");
-      await glideCursorTo(el, `Mengetik ke ${params.ref}...`);
-      el.focus?.();
-      if (el.isContentEditable) {
-        try {
-          const sel = window.getSelection();
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          sel?.removeAllRanges();
-          sel?.addRange(range);
-          if (params.clear !== false) {
-            document.execCommand("selectAll", false, null);
-            document.execCommand("delete", false, null);
-          } else {
-            range.collapse(false);
+      showStatus(`Mengetik ke ${params.ref}...`, 12000);
+      setBusy(true);
+      try {
+        await glideCursorTo(el, `Mengetik ke ${params.ref}...`);
+        el.focus?.();
+        if (el.isContentEditable) {
+          try {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(el);
             sel?.removeAllRanges();
             sel?.addRange(range);
-          }
-          const inserted = document.execCommand("insertText", false, text);
-          if (!inserted && !(el.innerText || "").includes(text)) {
+            if (params.clear !== false) {
+              document.execCommand("selectAll", false, null);
+              document.execCommand("delete", false, null);
+            } else {
+              range.collapse(false);
+              sel?.removeAllRanges();
+              sel?.addRange(range);
+            }
+            const inserted = document.execCommand("insertText", false, text);
+            if (!inserted && !(el.innerText || "").includes(text)) {
+              el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+            }
+          } catch (_) {
             el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
             el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
           }
-        } catch (_) {
-          el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
-          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+        } else {
+          const nextVal = params.clear === false ? `${el.value || ""}${text}` : text;
+          setNativeInputValue(el, nextVal);
         }
-      } else {
-        const nextVal = params.clear === false ? `${el.value || ""}${text}` : text;
-        setNativeInputValue(el, nextVal);
-      }
-      if (params.pressEnter) {
-        const enterInit = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
-        el.dispatchEvent(new KeyboardEvent("keydown", enterInit));
-        el.dispatchEvent(new KeyboardEvent("keypress", enterInit));
-        el.dispatchEvent(new KeyboardEvent("keyup", enterInit));
-        if (!el.isContentEditable) {
-          el.form?.requestSubmit?.();
+        if (params.pressEnter) {
+          const enterInit = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+          el.dispatchEvent(new KeyboardEvent("keydown", enterInit));
+          el.dispatchEvent(new KeyboardEvent("keypress", enterInit));
+          el.dispatchEvent(new KeyboardEvent("keyup", enterInit));
+          if (!el.isContentEditable) {
+            el.form?.requestSubmit?.();
+          }
         }
+        await new Promise((r) => setTimeout(r, 450));
+        const inputAfter = el.isContentEditable
+          ? (el.innerText || "").replace(/\s+/g, " ").trim()
+          : (el.type === "password" ? (el.value ? "***" : "") : String(el.value || ""));
+        showStatus("Ketik selesai", 4000);
+        return { typed: params.ref, length: text.length, inputAfter, ...takeSnapshot() };
+      } finally {
+        setBusy(false);
       }
-      await new Promise((r) => setTimeout(r, 450));
-      const inputAfter = el.isContentEditable
-        ? (el.innerText || "").replace(/\s+/g, " ").trim()
-        : (el.type === "password" ? (el.value ? "***" : "") : String(el.value || ""));
-      showStatus("Ketik selesai", 4000);
-      return { typed: params.ref, length: text.length, inputAfter, ...takeSnapshot() };
     }
 
     if (action === "scroll") {
       showStatus(`Scroll ${params.direction || "down"}...`, 4000);
-      const dir = String(params.direction || "down").toLowerCase();
-      const amt = Number(params.amount) || 500;
-      if (dir === "top") window.scrollTo({ top: 0, behavior: "smooth" });
-      else if (dir === "bottom") window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
-      else if (dir === "up") window.scrollBy({ top: -Math.abs(amt), behavior: "smooth" });
-      else window.scrollBy({ top: Math.abs(amt), behavior: "smooth" });
-      await new Promise((r) => setTimeout(r, 380));
-      return { scrolled: dir, ...takeSnapshot() };
+      setBusy(true);
+      try {
+        const dir = String(params.direction || "down").toLowerCase();
+        const amt = Number(params.amount) || 500;
+        if (dir === "top") window.scrollTo({ top: 0, behavior: "smooth" });
+        else if (dir === "bottom") window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+        else if (dir === "up") window.scrollBy({ top: -Math.abs(amt), behavior: "smooth" });
+        else window.scrollBy({ top: Math.abs(amt), behavior: "smooth" });
+        await new Promise((r) => setTimeout(r, 380));
+        return { scrolled: dir, ...takeSnapshot() };
+      } finally {
+        setBusy(false);
+      }
     }
 
     if (action === "press_key") {
       const key = String(params.key || "Enter");
       showStatus(`Menekan tombol ${key}...`, 4000);
-      const target = document.activeElement || document.body;
-      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-      target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
-      if (key === "Enter" && target?.form) {
-        target.form.requestSubmit?.();
+      setBusy(true);
+      try {
+        const target = document.activeElement || document.body;
+        target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+        if (key === "Enter" && target?.form) {
+          target.form.requestSubmit?.();
+        }
+        await new Promise((r) => setTimeout(r, 350));
+        return { pressed: key, ...takeSnapshot() };
+      } finally {
+        setBusy(false);
       }
-      await new Promise((r) => setTimeout(r, 350));
-      return { pressed: key, ...takeSnapshot() };
     }
 
     throw new Error(`Aksi browser tidak dikenal: ${action}`);
