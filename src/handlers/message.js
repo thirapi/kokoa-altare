@@ -24,6 +24,9 @@ import {
   needsApproval, toolCallKey, ApprovalPending, prDiffReviewedBefore,
   saveApproval, stripMediaForSnapshot, approvalButtons, approvalPromptText,
 } from "../agent/approval.js";
+import {
+  getActivePolicy, evaluateToolPolicy, runPreToolHooks, runPostToolHooks,
+} from "../agent/policy.js";
 import { isTransientNetworkError, noFinalTextMessage } from "../utils/net.js";
 import { markdownToRichHtml } from "../utils/formatter.js";
 import { shuffleArray } from "../utils/array.js";
@@ -87,6 +90,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
       throw (signal.reason instanceof RunCancelledError ? signal.reason : new RunCancelledError());
     }
   };
+  const activePolicy = getActivePolicy(env);
   const recentToolCalls = [];
   if (resume?.pendingTool) tracer.add("resume", resume.pendingTool.tool, { note: resume.grantedKey ? "disetujui" : "dibatalkan" });
   if (resume?.pendingTool && !resume.settledPending) {
@@ -122,6 +126,22 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     }
   }
 
+  async function injectSteeringIfAny() {
+    if (typeof options.drainSteering !== "function") return false;
+    const steers = options.drainSteering();
+    if (!Array.isArray(steers) || steers.length === 0) return false;
+    const joined = steers.join("\n");
+    currentContents.push({
+      role: "user",
+      parts: [{
+        text: `[ARAHAN TAMBAHAN DARI USER SAAT PROSES BERJALAN — WAJIB DIIKUTI SEKARANG]\n${joined}`,
+      }],
+    });
+    tracer.add("steer", "user", { note: steers.join(" | ").slice(0, 140) });
+    await sendProgress("menerima arahan baru dari user, menyesuaikan langkah...");
+    return true;
+  }
+
   if (!startTime) startTime = Date.now();
 
   // Penanda untuk pemanggil: apakah ada tool tulis yang mengubah state.
@@ -139,6 +159,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
 
   while (iteration < maxIterations) {
     assertNotCancelled();
+    await injectSteeringIfAny();
     iteration++;
 
     if (Date.now() - startTime > maxTime) {
@@ -230,7 +251,18 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             if (response) {
               providerUsed = name;
               const calls = (response.candidates?.[0]?.content?.parts || []).filter((p) => p.functionCall).map((p) => p.functionCall.name);
-              tracer.add("llm", `${name}/${model}`, { ok: true, ms: Date.now() - tCall, note: calls.length ? `→ ${calls.join(", ")}` : "→ teks" });
+              const um = response.usageMetadata;
+              const tIn = Number(um?.promptTokenCount || 0);
+              const tOut = Number(um?.candidatesTokenCount || 0);
+              const tTotal = Number(um?.totalTokenCount || (tIn + tOut));
+              const tCached = Number(um?.cachedContentTokenCount || 0);
+              const tokens = tTotal > 0 ? { in: tIn, out: tOut, total: tTotal, ...(tCached > 0 ? { cached: tCached } : {}) } : undefined;
+              tracer.add("llm", `${name}/${model}`, {
+                ok: true,
+                ms: Date.now() - tCall,
+                note: calls.length ? `→ ${calls.join(", ")}` : "→ teks",
+                ...(tokens ? { tokens } : {}),
+              });
               break outerLoop;
             }
           } catch (rawErr) {
@@ -446,7 +478,15 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             }
             reviewerNote = review ? `\n\nreviewer independen (${review.model}): ✅ approve` : "\n\nreviewer independen tidak tersedia — periksa sendiri sebelum lanjut.";
           }
-          // Approval gate: tool berisiko tinggi wajib dikonfirmasi user dulu (mode build)
+          // Policy engine deklaratif + approval gate: tool berisiko tinggi wajib dikonfirmasi user dulu (mode build)
+          const pol = evaluateToolPolicy(activePolicy, name, args || {});
+          if (pol.action === "deny") {
+            tracer.add("policy", name, { ok: false, note: pol.reason || "diblokir policy", args: summarizeArgs(args) });
+            return { error: "DIBLOKIR POLICY: " + (pol.reason || `tool "${name}" tidak diizinkan.`) };
+          }
+          const baseNeedsApproval = needsApproval(name, args || {});
+          const taintRequiresApproval = tainted && EXTERNAL_WRITE_TOOLS.has(name);
+          const policyRequiresApproval = pol.action === "ask" ? true : (pol.action === "allow" ? false : baseNeedsApproval);
           const tKey = toolCallKey(name, args || {});
           if (resume?.grantedKey && resume.grantedKey === tKey && !resume.consumedGrant) {
             resume.consumedGrant = true;
@@ -454,7 +494,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           } else if (resume?.deniedKey && resume.deniedKey === tKey) {
             console.log(`[Approval] Denied tool ${name} in chat ${chatId}`);
             return { error: "user membatalkan tool ini. jelaskan secara singkat, tawarkan alternatif, dan jangan panggil lagi tool yang sama." };
-          } else if (agentMode === 'build' && (needsApproval(name, args || {}) || (tainted && EXTERNAL_WRITE_TOOLS.has(name)))) {
+          } else if (agentMode === 'build' && (policyRequiresApproval || taintRequiresApproval)) {
             const requiresApproval = options.requiresApproval
               ? await options.requiresApproval(name, args).catch(() => true)
               : true;
@@ -484,7 +524,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                     approvalPromptText(tool, toolArgs, reason), approvalButtons(id)
                   );
                 });
-                const taintNote = tainted && !needsApproval(name, args || {})
+                const taintNote = taintRequiresApproval && !policyRequiresApproval
                   ? "\n\n⚠️ sebelumnya aku membaca konten dari luar (web/file) — konfirmasi dulu biar aman dari instruksi titipan."
                   : "";
                 const reason = parts.map((p) => p.text).filter(Boolean).join("\n") + reviewerNote + taintNote;
@@ -494,13 +534,23 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               }
             }
           }
-          console.log(`Executing Tool: ${name}`, args);
+          const preHook = await runPreToolHooks(
+            activePolicy,
+            { tool: name, args: args || {}, chatId, env },
+            options.hooks?.preToolUse || []
+          );
+          if (preHook.blocked) {
+            tracer.add("hook", `pre:${name}`, { ok: false, note: preHook.reason || "diblokir hook" });
+            return { error: `DIBLOKIR HOOK: ${preHook.reason || "ditolak oleh preToolUse hook"}` };
+          }
+          const effectiveArgs = preHook.args;
+          console.log(`Executing Tool: ${name}`, effectiveArgs);
           if (!isReadOnlyTool(name)) stateMutated = true;
           if (name === 'delegateSubagents') {
-            const count = Math.min(4, Array.isArray(args?.tasks) ? args.tasks.length : 0);
+            const count = Math.min(4, Array.isArray(effectiveArgs?.tasks) ? effectiveArgs.tasks.length : 0);
             await sendProgress(`langkah ${iteration}: menjalankan ${count} sub-agent paralel...`);
             const tSub = Date.now();
-            const swarmRes = await runSubagentSwarm(args?.tasks, {
+            const swarmRes = await runSubagentSwarm(effectiveArgs?.tasks, {
               env,
               chatId,
               providerConfigs,
@@ -513,16 +563,16 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             tracer.add("tool", name, {
               ok: swarmRes.okCount > 0,
               ms: Date.now() - tSub,
-              args: summarizeArgs(args),
+              args: summarizeArgs(effectiveArgs),
               note: `${swarmRes.okCount}/${swarmRes.count} ok`,
             });
             return swarmRes;
           }
           await sendProgress(`langkah ${iteration}: menjalankan ${name}`);
           const tTool = Date.now();
-          const res = await runHarnessToolCall(name, args, env, chatId, toolCache, { toolExecutor: execTool });
+          const res = await runHarnessToolCall(name, effectiveArgs, env, chatId, toolCache, { toolExecutor: execTool });
           assertNotCancelled();
-          tracer.add("tool", name, { ok: res.ok, ms: Date.now() - tTool, args: summarizeArgs(args), error: res.ok ? undefined : String(res.error).slice(0, 160) });
+          tracer.add("tool", name, { ok: res.ok, ms: Date.now() - tTool, args: summarizeArgs(effectiveArgs), error: res.ok ? undefined : String(res.error).slice(0, 160) });
           if (res.ok && modifiesRepoFiles(name)) {
             filesModified = true;
           }
@@ -545,8 +595,13 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             callMeta[idx] = { name, sig, errorSig: String(res.error).slice(0, 120) };
             return { error: res.error };
           }
+          const postHook = await runPostToolHooks(
+            activePolicy,
+            { tool: name, args: effectiveArgs, ok: res.ok, result: res.result, error: res.error, chatId, env },
+            options.hooks?.postToolUse || []
+          );
           callMeta[idx] = { name, sig, errorSig: null };
-          return res.result;
+          return postHook.result;
         })();
       }));
       for (const m of callMeta) {
@@ -591,6 +646,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         parts: functionResponses,
       });
 
+      await injectSteeringIfAny();
       if (escalationTriggered) break;
       continue;
     }
@@ -607,6 +663,9 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           parts: [{ text: "Tolong periksa kembali pekerjaanmu (Self-Reflection). Apakah semua kode baru sudah bebas dari error sintaks, import yang kurang, atau bug logika? Periksa kembali file yang diubah lewat getFileContent jika perlu. Jika ada yang kurang atau salah, perbaiki sekarang dengan tool. Jika sudah sempurna, berikan jawaban penutup." }],
           _selfReflection: true
         });
+        continue;
+      }
+      if (await injectSteeringIfAny()) {
         continue;
       }
       finalText = dynamicTextPart;
@@ -808,14 +867,23 @@ export async function processMessage(message, env, options = {}) {
     const startTime = Date.now();
 
     // Notifikasi proses: hanya muncul kalau kerjaannya lebih lama dari WORKER_PROGRESS_DELAY_MS,
-    // diperbarui berkala (throttled), lalu dihapus sebelum jawaban akhir dikirim.
+    // diperbarui berkala (throttled) dengan jejak langkah + tombol 🛑 Stop, lalu dihapus sebelum jawaban akhir dikirim.
+    const stopButton = { inline_keyboard: [[{ text: "🛑 Stop", callback_data: "/cancel" }]] };
+    const progressTrail = [];
+    const renderProgress = () => {
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+      const lines = progressTrail.slice(-4).map((line) => `• ${markdownToRichHtml(line)}`);
+      return lines.length > 0
+        ? `⏳ <b>Cocoa bekerja</b> (${elapsedSec}s)\n${lines.join("\n")}`
+        : "Cocoa sedang bekerja... ⏳";
+    };
     let progressPromise = null;
     let progressMsgId = null;
     let progressStopped = false;
     let lastProgressEdit = 0;
     const progressTimer = isSmallTalk(userPrompt) ? null : setTimeout(() => {
       if (progressStopped) return;
-      progressPromise = sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Cocoa sedang bekerja... ⏳")
+      progressPromise = sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, renderProgress(), stopButton)
         .then((sent) => {
           progressMsgId = sent?.[0]?.message_id ?? null;
           lastProgressEdit = Date.now();
@@ -824,16 +892,23 @@ export async function processMessage(message, env, options = {}) {
         .catch(() => null);
     }, WORKER_PROGRESS_DELAY_MS);
     const onProgress = async (statusText) => {
-      if (progressStopped || !progressMsgId || !statusText || typeof editTelegramMessage !== "function") return;
+      if (!statusText) return;
+      const cleanLine = String(statusText).replace(/\s+/g, " ").trim().slice(0, 140);
+      if (cleanLine && progressTrail[progressTrail.length - 1] !== cleanLine) {
+        progressTrail.push(cleanLine);
+        if (progressTrail.length > 8) progressTrail.shift();
+      }
+      if (progressStopped || !progressMsgId || typeof editTelegramMessage !== "function") return;
       const now = Date.now();
-      if (now - lastProgressEdit < 2000) return;
+      if (now - lastProgressEdit < 1500) return;
       lastProgressEdit = now;
       await Promise.resolve(
         editTelegramMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
           progressMsgId,
-          `⏳ ${markdownToRichHtml(String(statusText).slice(0, 200))}`
+          renderProgress(),
+          stopButton
         )
       ).catch(() => {});
     };
@@ -856,7 +931,13 @@ export async function processMessage(message, env, options = {}) {
       result = await runAgentLoop(
         currentContents, env, chatId, userPrompt,
         providerConfigs, history, startTime,
-        { tracer, runtime: "altare", signal: activeRun.signal, onProgress }
+        {
+          tracer,
+          runtime: "altare",
+          signal: activeRun.signal,
+          drainSteering: () => activeRun.drainSteering(),
+          onProgress,
+        }
       );
       await clearProgress();
       await saveTrace(traceStatus(result));

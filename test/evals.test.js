@@ -70,4 +70,16 @@ describe("eval scorers", () => {
   it("vars production dibaca dari config.json", () => {
     expect(loadAppConfig().AI_PROVIDERS).toMatch(/gemini/);
   });
+
+  it("multi-turn evals menjalankan turns berurutan dan menyimpan history per turn", async () => {
+    fetchGeminiGenerate
+      .mockResolvedValueOnce(model([{ functionCall: { name: "getRepoOverview", args: { owner: "thirapi", repo: "htmx" } } }]))
+      .mockResolvedValueOnce(model([{ text: "itu repo go htmx" }]))
+      .mockResolvedValueOnce(model([{ text: "ibukota jepang itu tokyo wkwk" }]));
+    const r = await runScenario(sc("multi-turn-context-switch-no-bleed"), env);
+    expect(r.pass).toBe(true);
+    expect(r.turns).toHaveLength(2);
+    expect(r.turns[0].toolCalls.map((c) => c.name)).toEqual(["getRepoOverview"]);
+    expect(r.turns[1].toolCalls).toEqual([]);
+  });
 });

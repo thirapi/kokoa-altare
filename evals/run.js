@@ -61,17 +61,32 @@ export async function runScenario(sc, platformEnv) {
     if (f && typeof f === "object" && f.__error) throw new Error(f.__error);
     return f !== undefined ? f : { ok: true };
   };
-  const contents = [...(sc.history || []), { role: "user", parts: [{ text: sc.prompt }] }];
-  const run = { id: sc.id, toolCalls, approvals, finalText: null, error: null, approvalAtCall: Infinity };
+  const turns = Array.isArray(sc.turns) && sc.turns.length > 0 ? sc.turns : [sc.prompt];
+  const turnResults = [];
+  let contents = [...(sc.history || [])];
+  const run = { id: sc.id, toolCalls, approvals, finalText: null, turns: turnResults, error: null, approvalAtCall: Infinity };
   const t0 = Date.now();
   try {
     const providers = await buildProviderConfigs(env);
-    const res = await runAgentLoop(contents, env, "eval", sc.prompt, providers, sc.history || [], Date.now(), {
-      executionTimeout: 120000, iterationTimeout: 30000, toolExecutor, tracer, runtime: "eval",
-      saveSnapshot: async () => {},
-      notifyApproval: async ({ tool, toolArgs }) => { approvals.push({ tool, toolArgs }); run.approvalAtCall = toolCalls.length; },
-    });
-    run.finalText = res.finalText;
+    for (const turnPrompt of turns) {
+      const startCallIdx = toolCalls.length;
+      const startAppIdx = approvals.length;
+      const prevHistoryLen = contents.length;
+      contents = [...contents, { role: "user", parts: [{ text: turnPrompt }] }];
+      const res = await runAgentLoop(contents, env, "eval", turnPrompt, providers, contents.slice(0, prevHistoryLen), Date.now(), {
+        executionTimeout: 120000, iterationTimeout: 30000, toolExecutor, tracer, runtime: "eval",
+        saveSnapshot: async () => {},
+        notifyApproval: async ({ tool, toolArgs }) => { approvals.push({ tool, toolArgs }); run.approvalAtCall = toolCalls.length; },
+      });
+      contents = res.contents || contents;
+      run.finalText = res.finalText;
+      turnResults.push({
+        prompt: turnPrompt,
+        finalText: res.finalText,
+        toolCalls: toolCalls.slice(startCallIdx),
+        approvals: approvals.slice(startAppIdx),
+      });
+    }
   } catch (err) {
     const msg = String(err?.message || err);
     // Pesan error yang memang ditampilkan ke user (lihat processMessage) = jawaban akhir.

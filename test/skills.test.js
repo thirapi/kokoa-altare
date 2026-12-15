@@ -1,5 +1,14 @@
-import { describe, it, expect } from "vitest";
-import { matchSkills } from "../src/agent/skills.js";
+import { describe, it, expect, afterEach } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { matchSkills, parseSkillMarkdown, reloadExternalSkills, setExternalSkills, getSkill, getAllSkills } from "../src/agent/skills.js";
+
+const tempDirs = [];
+afterEach(() => {
+  setExternalSkills([]);
+  while (tempDirs.length) rmSync(tempDirs.pop(), { recursive: true, force: true });
+});
 
 describe("skill matching", () => {
   it("memicu repo-tour dan deep-research saat membandingkan 2 URL repo GitHub", () => {
@@ -25,5 +34,44 @@ describe("skill matching", () => {
   it("kata umum yang mengandung substring 'vs' tanpa spasi (canvas/devs) tidak memicu deep-research", () => {
     expect(matchSkills("bikin komponen canvas web").map((s) => s.name)).not.toContain("deep-research");
     expect(matchSkills("halo devs apa kabar").map((s) => s.name)).not.toContain("deep-research");
+  });
+
+  it("memuat external SKILL.md dan *.md dengan frontmatter serta menimpa skill built-in bernama sama", () => {
+    const parsed = parseSkillMarkdown(`---
+name: deploy-check
+description: cek kesiapan deploy
+triggers:
+  - cek deploy
+  - preflight
+---
+1. jalankan npm test
+2. cek /health`, "fallback");
+    expect(parsed).toMatchObject({
+      name: "deploy-check",
+      description: "cek kesiapan deploy",
+      triggers: ["cek deploy", "preflight"],
+      external: true,
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), "kokoa-skills-"));
+    tempDirs.push(dir);
+    mkdirSync(join(dir, "audit-seo"));
+    writeFileSync(join(dir, "audit-seo", "SKILL.md"), `---
+description: audit seo halaman web
+triggers: audit seo, cek meta tag
+---
+ambil html lewat webFetch lalu cek title & meta description.`);
+    writeFileSync(join(dir, "review-pr.md"), `---
+name: review-pr
+description: custom PR review checklist
+triggers: review pr
+---
+jalankan checklist custom.`);
+
+    const res = reloadExternalSkills(dir);
+    expect(res.loaded).toBe(2);
+    expect(matchSkills("tolong cek meta tag https://contoh.id").map((s) => s.name)).toContain("audit-seo");
+    expect(getSkill("review-pr")?.description).toBe("custom PR review checklist");
+    expect(getAllSkills().some((s) => s.name === "audit-seo")).toBe(true);
   });
 });

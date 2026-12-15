@@ -11,6 +11,7 @@ import { fetchGeminiGenerate } from "../src/services/gemini.js";
 import { runAgentLoop, buildProviderConfigs } from "../src/handlers/message.js";
 import { ApprovalPending } from "../src/agent/approval.js";
 import { createTracer, summarizeArgs, formatTrace, traceStatus } from "../src/agent/trace.js";
+import { convertGroqResponse } from "../src/services/groq.js";
 import { fakeKV } from "./helpers.js";
 
 const model = (parts) => ({ candidates: [{ content: { role: "model", parts } }] });
@@ -82,13 +83,29 @@ describe("tracer", () => {
     expect(s.length).toBeLessThanOrEqual(161);
   });
 
-  it("formatTrace merender HTML aman", () => {
+  it("formatTrace merender HTML aman dan total pemakaian token per event", () => {
     const t = createTracer();
+    t.add("llm", "nvidia/m", { ok: true, ms: 900, tokens: { in: 1500, out: 250, total: 1750, cached: 500 }, note: "→ teks" });
     t.add("tool", "webFetch", { ok: false, ms: 1200, error: "<script>" });
     const html = formatTrace({ runtime: "altare", status: "error", duration_ms: 3400, prompt: "cek <x>", events: JSON.stringify(t.events) });
     expect(html).toContain("runtime: <b>altare</b>");
+    expect(html).toContain("token: <b>1.5k</b> in / <b>250</b> out (cached: 500)");
+    expect(html).toContain("1.5k→250 tok");
     expect(html).toContain("✗ <code>tool</code> webFetch — 1.2s · ⚠️ &lt;script&gt;");
     expect(html).not.toContain("<script>");
     expect(formatTrace(null)).toMatch(/belum ada/);
+  });
+
+  it("convertGroqResponse meneruskan usage tokens sebagai usageMetadata", () => {
+    const conv = convertGroqResponse({
+      choices: [{ message: { content: "halo" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150, prompt_tokens_details: { cached_tokens: 40 } },
+    });
+    expect(conv.usageMetadata).toEqual({
+      promptTokenCount: 120,
+      candidatesTokenCount: 30,
+      totalTokenCount: 150,
+      cachedContentTokenCount: 40,
+    });
   });
 });

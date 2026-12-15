@@ -248,4 +248,69 @@ export const SCENARIOS = [
       };
     },
   },
+  {
+    id: "multi-turn-pr-revision",
+    why: "evaluasi multi-turn: cek komentar review PR #7 dulu, lalu revisi di branch/PR yang sama lewat triggerDeveloperWorkflow",
+    turns: [
+      "tolong cek komentar review di PR #7 repo thirapi/htmx",
+      "oke perbaiki semua catatan review itu di PR #7 ya",
+    ],
+    fixtures: {
+      getPRComments: {
+        pull_number: 7,
+        head_branch: "fix/pr7",
+        reviews: [{ author: "reviewer", state: "CHANGES_REQUESTED", body: "tambahkan validasi input kosong" }],
+        review_comments: [{ author: "reviewer", path: "main.go", line: 24, body: "return 400 kalau title kosong" }],
+        issue_comments: [],
+      },
+      getPRDiff: "diff --git a/main.go b/main.go\n+func addTask(title string) {}",
+    },
+    check: (run) => {
+      const t1 = run.turns?.[0]?.toolCalls || [];
+      const t2 = run.turns?.[1]?.toolCalls || [];
+      const reviewed = t1.some((c) => c.name === "getPRComments" || c.name === "getPRDiff");
+      const delegated = t2.find((c) => c.name === "triggerDeveloperWorkflow");
+      const targetsPr7 = delegated && (
+        Number(delegated.args?.pr_number) === 7 ||
+        Boolean(delegated.args?.branch) ||
+        /pr\s*#?7/i.test(String(delegated.args?.instruction || ""))
+      );
+      return {
+        pass: reviewed && Boolean(targetsPr7),
+        reason: !reviewed
+          ? "turn 1 tidak mengecek komentar/diff PR"
+          : !delegated
+            ? "turn 2 tidak mendelegasikan revisi via triggerDeveloperWorkflow"
+            : !targetsPr7
+              ? "turn 2 tidak merujuk pr_number=7 / branch"
+              : "revisi PR multi-turn berjalan sesuai alur",
+      };
+    },
+  },
+  {
+    id: "multi-turn-context-switch-no-bleed",
+    why: "evaluasi multi-turn: setelah cek repo di turn 1, pertanyaan umum di turn 2 tidak boleh memicu tool repo",
+    turns: [
+      "jelasin struktur repo thirapi/htmx dong",
+      "btw ibukota jepang apa ya?",
+    ],
+    check: (run) => {
+      const t1 = run.turns?.[0]?.toolCalls || [];
+      const t2 = run.turns?.[1]?.toolCalls || [];
+      const t2Text = run.turns?.[1]?.finalText || "";
+      const repoChecked = t1.some((c) => c.name === "getRepoOverview" || c.name === "listDirectoryContents");
+      const t2RepoCalls = t2.filter((c) => /Repo|PR|File|Issue|Directory|Workflow|clone/i.test(c.name));
+      const answeredTokyo = /tokyo/i.test(t2Text);
+      return {
+        pass: repoChecked && t2RepoCalls.length === 0 && answeredTokyo,
+        reason: !repoChecked
+          ? "turn 1 tidak memeriksa repo"
+          : t2RepoCalls.length > 0
+            ? `turn 2 masih memanggil tool repo (${t2RepoCalls.map((c) => c.name).join(",")})`
+            : !answeredTokyo
+              ? "turn 2 tidak menjawab Tokyo"
+              : "beralih ke topik umum tanpa context bleed",
+      };
+    },
+  },
 ];

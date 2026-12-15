@@ -461,6 +461,19 @@ export function convertGroqResponse(groqData) {
     throw new Error(`EMPTY_MODEL_OUTPUT: finish_reason=${choice.finish_reason || "unknown"}${hasReasoning ? " (reasoning_only)" : ""}`);
   }
 
+  const usage = groqData.usage && typeof groqData.usage === "object"
+    ? {
+        promptTokenCount: Number(groqData.usage.prompt_tokens || 0),
+        candidatesTokenCount: Number(groqData.usage.completion_tokens || 0),
+        totalTokenCount: Number(groqData.usage.total_tokens || 0),
+        cachedContentTokenCount: Number(
+          groqData.usage.prompt_tokens_details?.cached_tokens
+          ?? groqData.usage.cached_tokens
+          ?? 0
+        ),
+      }
+    : undefined;
+
   return {
     candidates: [
       {
@@ -468,6 +481,7 @@ export function convertGroqResponse(groqData) {
         finishReason: choice.finish_reason || "stop",
       },
     ],
+    ...(usage ? { usageMetadata: usage } : {}),
   };
 }
 

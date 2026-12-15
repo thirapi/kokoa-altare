@@ -1,6 +1,8 @@
 // Skills ala agentskills.io (Hermes / PI / OpenCode style).
 // Tiap skill: nama, kapan dipakai (triggers), dan langkah kerja.
-// Skill yang cocok otomatis disuntik ke system prompt; bisa dipaksa via /skill <nama>.
+// Mendukung built-in SKILLS maupun loader eksternal (<SKILLS_DIR>/*/SKILL.md atau *.md).
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 
 export const SKILLS = [
   {
@@ -95,8 +97,116 @@ export const SKILLS = [
   },
 ];
 
+let externalSkills = [];
+
+export function parseSkillMarkdown(markdown, fallbackName = "") {
+  const raw = String(markdown || "");
+  if (!raw.trim()) return null;
+
+  let frontmatter = "";
+  let body = raw;
+  const fmMatch = raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/);
+  if (fmMatch) {
+    frontmatter = fmMatch[1];
+    body = fmMatch[2];
+  }
+
+  const instructions = body.trim();
+  if (!instructions) return null;
+
+  let name = String(fallbackName || "").toLowerCase().trim();
+  let description = "";
+  const triggers = [];
+  let inTriggerList = false;
+
+  for (const line of frontmatter.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (inTriggerList) {
+      const item = trimmed.match(/^-\s+(.+)$/);
+      if (item) {
+        const clean = item[1].trim().replace(/^['"]|['"]$/g, "").toLowerCase();
+        if (clean) triggers.push(clean);
+        continue;
+      }
+      inTriggerList = false;
+    }
+    const kv = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    const val = kv[2].trim();
+    if (key === "name" && val) {
+      name = val.replace(/^['"]|['"]$/g, "").toLowerCase().trim();
+    } else if (key === "description") {
+      description = val.replace(/^['"]|['"]$/g, "").trim();
+    } else if (key === "triggers") {
+      if (!val) {
+        inTriggerList = true;
+      } else {
+        const unbracket = val.replace(/^\[|\]$/g, "");
+        for (const t of unbracket.split(",")) {
+          const clean = t.trim().replace(/^['"]|['"]$/g, "").toLowerCase();
+          if (clean) triggers.push(clean);
+        }
+      }
+    }
+  }
+
+  if (!name) return null;
+  return {
+    name,
+    description: description || `skill eksternal ${name}`,
+    triggers,
+    instructions,
+    external: true,
+  };
+}
+
+export function loadExternalSkills(skillsDir) {
+  const loaded = [];
+  const errors = [];
+  if (!skillsDir || !existsSync(skillsDir)) return { skills: loaded, errors };
+  for (const entry of readdirSync(skillsDir)) {
+    const full = join(skillsDir, entry);
+    try {
+      const st = statSync(full);
+      if (st.isDirectory()) {
+        const file = join(full, "SKILL.md");
+        if (existsSync(file)) {
+          const parsed = parseSkillMarkdown(readFileSync(file, "utf8"), entry);
+          if (parsed) loaded.push(parsed);
+        }
+      } else if (st.isFile() && /\.md$/i.test(entry)) {
+        const parsed = parseSkillMarkdown(readFileSync(full, "utf8"), basename(entry, ".md"));
+        if (parsed) loaded.push(parsed);
+      }
+    } catch (err) {
+      errors.push(`${entry}: ${err?.message || err}`);
+    }
+  }
+  return { skills: loaded, errors };
+}
+
+export function reloadExternalSkills(skillsDir) {
+  const { skills, errors } = loadExternalSkills(skillsDir);
+  externalSkills = skills;
+  return { loaded: skills.length, dir: skillsDir || null, names: skills.map((s) => s.name), errors };
+}
+
+export function setExternalSkills(list = []) {
+  externalSkills = Array.isArray(list) ? list : [];
+}
+
+export function getAllSkills() {
+  const byName = new Map();
+  for (const s of SKILLS) byName.set(s.name, s);
+  for (const s of externalSkills) byName.set(s.name, s);
+  return [...byName.values()];
+}
+
 export function getSkill(name) {
-  return SKILLS.find(s => s.name === (name || '').toLowerCase().trim()) || null;
+  const target = (name || '').toLowerCase().trim();
+  return getAllSkills().find(s => s.name === target) || null;
 }
 
 const GITHUB_REPO_URL_RE = /\bhttps?:\/\/github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)(?:\.git)?(?:\/?(?=$|\s|[?#.,!;:)\]]))/gi;
@@ -108,7 +218,7 @@ export function matchSkills(text, forcedName = null, maxSkills = 2) {
     repoUrls.add(m[1].toLowerCase());
   }
 
-  const scored = SKILLS.map(skill => {
+  const scored = getAllSkills().map(skill => {
     let score = 0;
     for (const t of skill.triggers) {
       if (lower.includes(t)) score += t.length; // trigger lebih panjang = lebih spesifik

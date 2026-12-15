@@ -217,7 +217,7 @@ export async function sendTelegramAudioUpload(token, chatId, audioUrl, performer
   return data.result || { ok: true };
 }
 
-export async function editTelegramMessage(token, chatId, messageId, htmlText) {
+export async function editTelegramMessage(token, chatId, messageId, htmlText, replyMarkup = null) {
   const url = TG_API(token, "editMessageText");
   const payload = {
     chat_id: chatId,
@@ -225,6 +225,7 @@ export async function editTelegramMessage(token, chatId, messageId, htmlText) {
     text: htmlText,
     parse_mode: "HTML",
   };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
   const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -232,14 +233,16 @@ export async function editTelegramMessage(token, chatId, messageId, htmlText) {
   }, 5000);
   if (!res.ok) {
     const plainText = stripHtml(htmlText);
+    const fallbackPayload = {
+      chat_id: chatId,
+      message_id: parseInt(messageId, 10),
+      text: plainText,
+    };
+    if (replyMarkup) fallbackPayload.reply_markup = replyMarkup;
     await fetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: parseInt(messageId, 10),
-        text: plainText,
-      }),
+      body: JSON.stringify(fallbackPayload),
     }, 5000).catch(() => {});
   }
 }

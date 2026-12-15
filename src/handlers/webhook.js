@@ -7,7 +7,7 @@ import { clearHistory, acquireChatLock, releaseChatLock } from "../db/index.js";
 import { logError, getRecentErrors } from "../utils/logger.js";
 import { isValidTelegramWebhook } from "../utils/auth.js";
 import { getChatState, markUpdateSeen } from "../db/chat-state.js";
-import { cancelActiveRun } from "../agent/active-runs.js";
+import { cancelActiveRun, hasActiveRun, enqueueSteering } from "../agent/active-runs.js";
 
 // Identitas bot sendiri (untuk filter mention grup: hanya balas kalau BOT yang di-tag,
 // bukan saat user tag orang lain). Di-cache 7 hari di KV; bisa dioverride via BOT_USERNAME.
@@ -122,7 +122,7 @@ export async function handleWebhook(request, env, ctx) {
       const botIdent = await getBotIdentity(env).catch(() => null);
       const isMentioned = isBotMentioned(message, botIdent);
       const _lc = text.trim().toLowerCase();
-      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build" || _lc === "/cancel" || _lc === "/stop" || _lc === "/compact" || _lc.startsWith("/mcp");
+      const isExplicitCommand = _lc.startsWith("/skill") || _lc === "/plan" || _lc === "/build" || _lc === "/cancel" || _lc === "/stop" || _lc === "/compact" || _lc.startsWith("/mcp") || _lc.startsWith("/policy");
       if (!isMentioned && !isExplicitCommand && !message.isCallback) {
         return new Response("OK", { status: 200 });
       }
@@ -232,14 +232,25 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
-    // Command /skill <nama> [prompt]: paksa skill tertentu untuk pesan ini (+10 menit ke depan)
+    // Command /skill <nama> [prompt]: paksa skill tertentu untuk pesan ini (+10 menit ke depan),
+    // atau /skill reload untuk muat ulang SKILL.md eksternal.
     if (normalizedText.startsWith("/skill")) {
-      const { getSkill, setForcedSkill, SKILLS } = await import("../agent/skills.js");
+      const { getSkill, setForcedSkill, getAllSkills, reloadExternalSkills } = await import("../agent/skills.js");
       const parts = text.trim().split(/\s+/);
       const skillName = (parts[1] || "").toLowerCase();
+      if (skillName === "reload") {
+        const res = reloadExternalSkills(env.SKILLS_DIR || "/etc/kokoa-altare/skills");
+        const list = res.names.length > 0 ? res.names.join(", ") : "(kosong)";
+        ctx.waitUntil(sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN, chatId,
+          `skill eksternal dimuat ulang: <b>${res.loaded}</b> skill (${list}).`
+        ));
+        await markUpdateSeen(env, chatId, updateId);
+        return new Response("OK", { status: 200 });
+      }
       const skill = getSkill(skillName);
       if (!skill) {
-        const names = SKILLS.map(s => s.name).join(", ");
+        const names = getAllSkills().map(s => s.name).join(", ");
         ctx.waitUntil(sendTelegramMessage(
           env.TELEGRAM_BOT_TOKEN, chatId,
           `skillnya ga ketemu bjir. yg ada: ${names}. contoh: /skill review-pr tolong review pr 42 di thirapi/kokoa-agent`
@@ -359,6 +370,25 @@ export async function handleWebhook(request, env, ctx) {
         } catch (err) {
           console.error("MCP command error:", err);
           await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal memproses perintah /mcp.");
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
+    if (normalizedText === "/policy" || normalizedText === "/policy reload") {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        try {
+          const { reloadPolicy, getActivePolicy, getActivePolicyMeta, formatPolicyStatus } = await import("../agent/policy.js");
+          const cfgPath = env.POLICY_CONFIG_PATH || "/etc/kokoa-altare/policy.json";
+          if (normalizedText === "/policy reload") {
+            reloadPolicy(cfgPath);
+          }
+          const msg = formatPolicyStatus(getActivePolicy(env), { ...getActivePolicyMeta(), path: cfgPath });
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg);
+        } catch (err) {
+          console.error("Policy command error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal memproses perintah /policy.");
         }
       })());
       return new Response("OK", { status: 200 });
@@ -505,6 +535,23 @@ export async function handleWebhook(request, env, ctx) {
 
     const acquired = await acquireChatLock(env, chatId);
     if (!acquired) {
+      if (
+        hasActiveRun(chatId)
+        && !message.photo
+        && !message.voice
+        && text.trim()
+        && !normalizedText.startsWith("/")
+      ) {
+        if (enqueueSteering(chatId, text.trim())) {
+          await markUpdateSeen(env, chatId, updateId);
+          ctx.waitUntil(sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "🧭 arahanmu diteruskan ke proses yang sedang jalan...",
+          ));
+          return new Response("OK", { status: 200 });
+        }
+      }
       console.log(`Chat ${chatId} locked (SQLite), queueing message.`);
       await env.CHAT_HISTORY.put(`pending:${chatId}`, JSON.stringify({
         updateId, text: message.text, caption: message.caption,

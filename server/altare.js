@@ -10,6 +10,8 @@ import worker from "../src/index.js";
 import { openDatabase, createD1, createKV } from "./sqlite-bindings.js";
 import { startTelegramPolling } from "./telegram-polling.js";
 import { createMcpManager, setActiveMcpManager } from "../src/mcp/manager.js";
+import { reloadPolicy } from "../src/agent/policy.js";
+import { reloadExternalSkills } from "../src/agent/skills.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -199,6 +201,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const env = buildAltareEnv({ vars: loadAppConfig(), processEnv: pe, db });
   if (!env.RUNNER_SECRET || env.RUNNER_SECRET.length < 16) console.error("[altare] RUNNER_SECRET belum diset");
   if (!env.TELEGRAM_BOT_TOKEN) console.error("[altare] TELEGRAM_BOT_TOKEN belum diset");
+
+  const policyStatus = reloadPolicy(pe.POLICY_CONFIG_PATH || "/etc/kokoa-altare/policy.json");
+  if (policyStatus.loaded) {
+    console.log(`[Policy] aktif: ${policyStatus.ruleCount} aturan, ${policyStatus.preHookCount} pre / ${policyStatus.postHookCount} post hook`);
+  }
+  const skillStatus = reloadExternalSkills(pe.SKILLS_DIR || "/etc/kokoa-altare/skills");
+  if (skillStatus.loaded > 0) {
+    console.log(`[Skills] termuat ${skillStatus.loaded} skill eksternal dari ${skillStatus.dir}`);
+  }
 
   const mcpManager = createMcpManager({
     configPath: pe.MCP_CONFIG_PATH || "/etc/kokoa-altare/mcp.json",

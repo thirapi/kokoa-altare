@@ -20,6 +20,8 @@ vi.mock("../src/utils/logger.js", () => ({ logError: vi.fn(async () => {}), getR
 
 import { handleWebhook, isBotMentioned } from "../src/handlers/webhook.js";
 import { processMessage, runAgentLoop } from "../src/handlers/message.js";
+import { sendTelegramMessage } from "../src/services/telegram.js";
+import { registerActiveRun } from "../src/agent/active-runs.js";
 import * as db from "../src/db/index.js";
 import { baseEnv, fakeCtx, req } from "./helpers.js";
 
@@ -207,5 +209,31 @@ describe("isBotMentioned", () => {
   });
   it("reply ke bot dihitung", () => {
     expect(isBotMentioned({ text: "iya", reply_to_message: { from: { is_bot: true } } }, bot)).toBe(true);
+  });
+});
+
+describe("Paket C webhook commands (/policy dan steering)", () => {
+  it("/policy menampilkan ringkasan aturan policy aktif", async () => {
+    env.__POLICY = { rules: [{ tool: "deleteFile", action: "deny", reason: "aman" }], hooks: { preToolUse: [], postToolUse: [] } };
+    await handleWebhook(post(update("/policy")), env, ctx);
+    await ctx.flush();
+    const sent = sendTelegramMessage.mock.calls.at(-1)?.[2] || "";
+    expect(sent).toContain("Status Policy & Hooks");
+    expect(sent).toContain("deleteFile");
+  });
+
+  it("pesan saat run aktif disalurkan ke steeringQueue tanpa menimpa pending KV", async () => {
+    db.acquireChatLock.mockResolvedValueOnce(false);
+    const active = registerActiveRun("111");
+    try {
+      await handleWebhook(post(update("ganti fokus ke performa aja")), env, ctx);
+      await ctx.flush();
+      expect(active.drainSteering()).toEqual(["ganti fokus ke performa aja"]);
+      expect(await env.CHAT_HISTORY.get("pending:111")).toBeNull();
+      const sent = sendTelegramMessage.mock.calls.at(-1)?.[2] || "";
+      expect(sent).toContain("arahanmu diteruskan");
+    } finally {
+      active.cleanup();
+    }
   });
 });
