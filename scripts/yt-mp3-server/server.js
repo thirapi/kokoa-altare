@@ -30,6 +30,7 @@ const MAX_DURATION = Number(process.env.MAX_DURATION_SEC || 1200); // Telegram: 
 const CACHE_HOURS = Number(process.env.CACHE_HOURS || 24);
 const MAX_JOBS = Number(process.env.MAX_JOBS || 2);
 const YTDLP = process.env.YTDLP_BIN || "yt-dlp";
+const COOKIES_FILE = process.env.YTDLP_COOKIES_FILE || "";
 
 if (SECRET.length < 16) {
   console.error("MP3_CONVERTER_SECRET wajib diset (min 16 karakter). Contoh: openssl rand -hex 24");
@@ -71,6 +72,9 @@ function runYtDlp(videoId, outDir) {
       "-o", join(outDir, "%(id)s.%(ext)s"),
       "--", videoId, // "--" : argumen setelahnya pasti bukan opsi
     ];
+    if (COOKIES_FILE && existsSync(COOKIES_FILE)) {
+      args.unshift("--cookies", COOKIES_FILE);
+    }
     const p = spawn(YTDLP, args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
@@ -118,7 +122,7 @@ const server = http.createServer(async (req, res) => {
   });
   const q = Object.fromEntries(url.searchParams);
 
-  if (url.pathname === "/health") return json(res, 200, { ok: true, jobs: jobs.size });
+  if (url.pathname === "/health") return json(res, 200, { ok: true, jobs: jobs.size, cookies: Boolean(COOKIES_FILE && existsSync(COOKIES_FILE)) });
 
   if (url.pathname !== "/prepare" && url.pathname !== "/mp3") return json(res, 404, { error: "not found" });
   const err = verify(q.v, q.exp, q.sig);

@@ -105,3 +105,18 @@ export function preferLightModels(configs) {
     return { ...c, models: [...light, ...c.models.filter((m) => !light.includes(m))] };
   });
 }
+
+// Saring provider yang benar-benar mendukung format media biner agar request audio/PDF
+// tidak dikirim ke endpoint OpenAI-compat teks/vision-only (yang melempar 400).
+export function filterProvidersForMedia(configs, mimeType) {
+  const mime = String(mimeType || "").toLowerCase().trim();
+  if (!mime) return configs;
+  if (mime.startsWith("audio/") || mime === "application/pdf") {
+    return configs.filter((c) => c.name === "gemini");
+  }
+  if (mime.startsWith("image/")) {
+    const vision = configs.filter((c) => c.name !== "cerebras" && c.name !== "groq");
+    return vision.length > 0 ? vision : configs;
+  }
+  return configs;
+}

@@ -66,6 +66,48 @@ export async function prepareMediaPart(token, fileId, mimeType) {
   }
 }
 
+export async function transcribeAudioGroq(apiKey, buffer, mimeType = "audio/ogg") {
+  const key = String(apiKey || "").split(",")[0].trim();
+  if (!key || !buffer) return null;
+  const form = new FormData();
+  form.append("file", new Blob([buffer], { type: mimeType || "audio/ogg" }), "voice.ogg");
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("response_format", "json");
+
+  const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}` },
+    body: form,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  const text = String(data?.text || "").trim();
+  return text || null;
+}
+
+export async function prepareVoiceInput(token, fileId, env = {}) {
+  try {
+    const { buffer } = await downloadTelegramFile(token, fileId, { maxBytes: 20 * 1024 * 1024, timeoutMs: 15000 });
+    if (env?.GROQ_API_KEY) {
+      const transcript = await transcribeAudioGroq(env.GROQ_API_KEY, buffer, "audio/ogg").catch(() => null);
+      if (transcript) return { kind: "text", transcript };
+    }
+    return {
+      kind: "media",
+      mediaPart: {
+        inline_data: {
+          mime_type: "audio/ogg",
+          data: bufferToBase64(buffer),
+        },
+      },
+    };
+  } catch (err) {
+    console.error("prepareVoiceInput gagal:", err?.message || err);
+    return null;
+  }
+}
+
 export async function prepareDocumentInput(token, doc) {
   if (!doc?.file_id) {
     return { kind: "unsupported", fileName: "file", reason: "file_id dokumen kosong." };

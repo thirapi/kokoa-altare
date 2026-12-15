@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { prepareDocumentInput, isTextDocument } from "../src/services/media.js";
+import { prepareDocumentInput, isTextDocument, prepareVoiceInput } from "../src/services/media.js";
+import { filterProvidersForMedia } from "../src/agent/providers.js";
+import { convertContentsToMessages } from "../src/services/groq.js";
 import { sendTelegramDocument } from "../src/services/telegram.js";
 import { executeTool } from "../src/tools/executor.js";
 import { validateToolArgs } from "../src/agent/registry.js";
@@ -95,5 +97,60 @@ describe("Telegram document I/O", () => {
     );
     expect(viaTool.message_id).toBe(77);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("prepareVoiceInput mentranskripsi via Groq Whisper lalu fallback ke media Gemini bila gagal/tanpa key", async () => {
+    const ogg = new Uint8Array([0x4f, 0x67, 0x67, 0x53]);
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "voice/v.ogg", file_size: ogg.length } }));
+      }
+      if (u.includes("audio/transcriptions")) {
+        return new Response(JSON.stringify({ text: "tolong cek status server altare" }), { status: 200 });
+      }
+      return new Response(ogg, { status: 200 });
+    }));
+
+    const okText = await prepareVoiceInput("tok", "v1", { GROQ_API_KEY: "gsk_1" });
+    expect(okText).toEqual({ kind: "text", transcript: "tolong cek status server altare" });
+
+    // Tanpa GROQ_API_KEY -> fallback ke inline_data untuk Gemini
+    const fallbackMedia = await prepareVoiceInput("tok", "v1", {});
+    expect(fallbackMedia.kind).toBe("media");
+    expect(fallbackMedia.mediaPart.inline_data.mime_type).toBe("audio/ogg");
+
+    // Groq Whisper error 500 -> tetap fallback ke media
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes("getFile")) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: "voice/v.ogg", file_size: ogg.length } }));
+      }
+      if (u.includes("audio/transcriptions")) {
+        return new Response("err", { status: 500 });
+      }
+      return new Response(ogg, { status: 200 });
+    }));
+    const errFallback = await prepareVoiceInput("tok", "v1", { GROQ_API_KEY: "gsk_1" });
+    expect(errFallback.kind).toBe("media");
+  });
+
+  it("filterProvidersForMedia dan convertContentsToMessages menjaga audio/pdf tidak dikirim sebagai image_url", () => {
+    const all = [
+      { name: "nvidia" },
+      { name: "openrouter" },
+      { name: "gemini" },
+      { name: "cerebras" },
+      { name: "groq" },
+    ];
+    expect(filterProvidersForMedia(all, "audio/ogg").map((c) => c.name)).toEqual(["gemini"]);
+    expect(filterProvidersForMedia(all, "application/pdf").map((c) => c.name)).toEqual(["gemini"]);
+    expect(filterProvidersForMedia(all, "image/jpeg").map((c) => c.name)).toEqual(["nvidia", "openrouter", "gemini"]);
+
+    const msgs = convertContentsToMessages([
+      { role: "user", parts: [{ text: "dengar ini" }, { inline_data: { mime_type: "audio/ogg", data: "T2dnUw==" } }] },
+    ]);
+    expect(typeof msgs[0].content).toBe("string");
+    expect(msgs[0].content).toContain("[Lampiran media non-gambar: audio/ogg]");
   });
 });

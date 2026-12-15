@@ -1,8 +1,8 @@
 import { MAX_HISTORY, MAX_AGENT_ITERATIONS, EXECUTION_TIMEOUT, AGENT_ITERATION_TIMEOUT, WORKER_PROGRESS_DELAY_MS } from "../config.js";
-import { buildProviderConfigs, preferLightModels } from "../agent/providers.js";
+import { buildProviderConfigs, preferLightModels, filterProvidersForMedia } from "../agent/providers.js";
 // Diekspor ulang untuk kompatibilitas (webhook, evals).
 export { buildProviderConfigs };
-import { prepareMediaPart, prepareDocumentInput } from "../services/media.js";
+import { prepareMediaPart, prepareDocumentInput, prepareVoiceInput } from "../services/media.js";
 import {
   sendTelegramAction,
   sendTelegramMessage,
@@ -820,12 +820,14 @@ export async function processMessage(message, env, options = {}) {
       );
       if (!userPrompt) userPrompt = "Apa yang ada di foto ini?";
     } else if (message.voice) {
-      mediaData = await prepareMediaPart(
-        env.TELEGRAM_BOT_TOKEN,
-        message.voice.file_id,
-        "audio/ogg",
-      );
-      if (!userPrompt) userPrompt = "Tolong jelaskan/jawab pesan suara ini.";
+      const voiceRes = await prepareVoiceInput(env.TELEGRAM_BOT_TOKEN, message.voice.file_id, env);
+      if (voiceRes?.kind === "text") {
+        const voiceBlock = `[Pesan suara user (transkripsi)]: ${voiceRes.transcript}`;
+        userPrompt = userPrompt ? `${userPrompt}\n\n${voiceBlock}` : voiceBlock;
+      } else if (voiceRes?.kind === "media") {
+        mediaData = voiceRes.mediaPart;
+        if (!userPrompt) userPrompt = "Tolong jelaskan/jawab pesan suara ini.";
+      }
     } else if (message.document) {
       const docRes = await prepareDocumentInput(env.TELEGRAM_BOT_TOKEN, message.document);
       if (docRes.kind === "unsupported") {
@@ -872,6 +874,17 @@ export async function processMessage(message, env, options = {}) {
     }
 
     let providerConfigs = await buildProviderConfigs(env);
+    if (mediaData?.inline_data?.mime_type) {
+      providerConfigs = filterProvidersForMedia(providerConfigs, mediaData.inline_data.mime_type);
+      if (providerConfigs.length === 0) {
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          `maaf, belum ada provider aktif yang mendukung format media (${mediaData.inline_data.mime_type}). pastikan GEMINI_API_KEYS aktif ya!`,
+        );
+        return;
+      }
+    }
     if (providerConfigs.length === 0) {
       throw new Error("gak ada provider AI yang aktif. cek konfigurasi API key kamu ya!");
     }

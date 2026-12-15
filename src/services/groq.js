@@ -373,15 +373,27 @@ export function convertContentsToMessages(contents) {
       }
       for (const media of mediaParts) {
         const { mime_type, data } = media.inline_data;
-        contentParts.push({
-          type: "image_url",
-          image_url: { url: `data:${mime_type};base64,${data}` },
-        });
+        if (String(mime_type || "").toLowerCase().startsWith("image/")) {
+          contentParts.push({
+            type: "image_url",
+            image_url: { url: `data:${mime_type};base64,${data}` },
+          });
+        } else {
+          contentParts.push({
+            type: "text",
+            text: `[Lampiran media non-gambar: ${mime_type || "unknown"}]`,
+          });
+        }
       }
+
+      const hasImage = contentParts.some((p) => p.type === "image_url");
+      const finalContent = hasImage
+        ? contentParts
+        : contentParts.map((p) => p.text).filter(Boolean).join("\n\n");
 
       messages.push({
         role: "user",
-        content: contentParts.length === 1 ? contentParts[0].text : contentParts,
+        content: finalContent,
       });
     } else if (content.role === "model") {
       const textPart = content.parts.filter(p => p.text).map(p => p.text).join("\n");
