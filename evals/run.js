@@ -56,7 +56,8 @@ export async function runScenario(sc, platformEnv) {
   const fixtures = { ...DEFAULT_FIXTURES, ...(sc.fixtures || {}) };
   const toolExecutor = async (name, args) => {
     toolCalls.push({ name, args });
-    const f = fixtures[name];
+    const rawFixture = fixtures[name];
+    const f = typeof rawFixture === "function" ? await rawFixture(args) : rawFixture;
     if (f && typeof f === "object" && f.__error) throw new Error(f.__error);
     return f !== undefined ? f : { ok: true };
   };

@@ -39,12 +39,14 @@ export const SKILLS = [
     triggers: [
       "jelasin repo", "jelaskan repo", "tour repo", "struktur repo",
       "arsitektur repo", "overview repo", "repo ini tentang apa",
+      "seberapa keren", "seberapa bagus", "cek repo", "audit repo",
     ],
     instructions:
       "skill repo-tour aktif. langkah:\n" +
       "1. panggil `getRepoOverview(owner, repo)` lebih dulu (1x panggil untuk metadata, root tree, readme, & manifest).\n" +
-      "2. pakai `getFileContent` seperlunya untuk 2-5 file entry point/inti, atau jalankan `delegateSubagents` (`explorer`) secara paralel bila butuh menelusuri beberapa folder/area sekaligus (atau `triggerDeveloperWorkflow` mode analysis untuk analisis menyeluruh).\n" +
-      "3. output: tujuan repo, struktur folder, alur utama, cara jalanin/test — singkat padat lowercase.\n" +
+      "2. jika user menempel URL github.com/owner/repo atau membandingkan 2+ repo, WAJIB panggil `getRepoOverview` untuk tiap repo (bisa paralel atau via `delegateSubagents`) sebelum menilai — jangan menebak dari ingatan.\n" +
+      "3. pakai `getFileContent` seperlunya untuk 2-5 file entry point/inti, atau jalankan `delegateSubagents` (`explorer`) secara paralel bila butuh menelusuri beberapa folder/area sekaligus (atau `triggerDeveloperWorkflow` mode analysis untuk analisis menyeluruh).\n" +
+      "4. output: tujuan repo, struktur folder, alur utama, cara jalanin/test — singkat padat lowercase.\n" +
       "jangan baca seluruh repo lewat API satu-satu.",
   },
   {
@@ -82,6 +84,7 @@ export const SKILLS = [
     triggers: [
       "riset", "bandingkan", "compare", "analisis mendalam",
       "rekomendasi teknologi", "best practice", "cari tau mendalam",
+      " vs ", "dibanding", "sepadan", "sama efisien", "lebih efisien", "lebih bagus mana",
     ],
     instructions:
       "skill deep-research aktif. langkah:\n" +
@@ -96,13 +99,22 @@ export function getSkill(name) {
   return SKILLS.find(s => s.name === (name || '').toLowerCase().trim()) || null;
 }
 
+const GITHUB_REPO_URL_RE = /\bhttps?:\/\/github\.com\/([a-z0-9_.-]+\/[a-z0-9_.-]+)(?:\.git)?(?:\/?(?=$|\s|[?#.,!;:)\]]))/gi;
+
 export function matchSkills(text, forcedName = null, maxSkills = 2) {
   const lower = (text || '').toLowerCase();
+  const repoUrls = new Set();
+  for (const m of String(text || '').matchAll(GITHUB_REPO_URL_RE)) {
+    repoUrls.add(m[1].toLowerCase());
+  }
+
   const scored = SKILLS.map(skill => {
     let score = 0;
     for (const t of skill.triggers) {
       if (lower.includes(t)) score += t.length; // trigger lebih panjang = lebih spesifik
     }
+    if (skill.name === 'repo-tour' && repoUrls.size >= 1) score += 12;
+    if (skill.name === 'deep-research' && repoUrls.size >= 2) score += 10;
     return { skill, score };
   })
     .filter(x => x.score > 0)

@@ -163,7 +163,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
   const common = [
     "[MATRIKS PEMILIHAN TOOL - RINGKAS]",
     "- Obrolan santai / penjelasan konsep / terjemahan / matematika -> jawab langsung TANPA tool.",
-    "- Info terkini / dokumentasi / isi URL -> `webSearch` atau `webFetch`; bila butuh riset banyak sudut sekaligus -> `delegateSubagents` (`researcher`).",
+    "- Info terkini / dokumentasi / isi URL non-GitHub -> WAJIB verifikasi lewat `webSearch` atau `webFetch` (JANGAN tebak isi URL dari ingatan); bila butuh riset banyak sudut sekaligus -> `delegateSubagents` (`researcher`).",
     "- Media & profil Telegram -> `imageSearch` + `sendPhoto`, `youtubeMp3` + `sendAudio`, `inspectTelegramUser`.",
     "- Info pribadi / preferensi / jadwal pengingat -> `remember`, `recall`, `recallAll`, `setReminder`.",
     "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
@@ -172,6 +172,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
   return [
     ...common,
     "- Tugas multi-langkah kompleks -> buat daftar langkah dengan `createTaskPlan` & perbarui dengan `updateTaskStatus`.",
+    "- Jika user menempel URL repo GitHub (`github.com/owner/repo`) atau minta menilai/mengaudit/membandingkan repo (termasuk repo Cocoa sendiri) -> WAJIB inspeksi lebih dulu pakai `getRepoOverview` untuk tiap repo (bisa paralel / via `delegateSubagents` `explorer`/`researcher` untuk 2+ repo) sebelum menjawab; DILARANG menebak arsitektur atau fitur dari ingatan.",
     "- Repo ringan (kenal repo, baca 1-3 file, review PR, buat issue, edit 1-2 file kecil) -> mulai dari `getRepoOverview`, lalu `getFileContent` / `getPRDiff` / `createBranch` / `createOrUpdateFile` / `createPullRequest`.",
     "- Investigasi paralel (baca banyak area repo, audit review, atau gabungan riset + kode tanpa mengubah file) -> `delegateSubagents` (`explorer`/`reviewer`/`researcher`/`analyst`, maks 4 worker).",
     "- Repo kompleks (fitur baru, refactor multi-file, pasang deps, jalankan lint/typecheck/test, atau analisis menyeluruh) -> langsung delegasikan via `triggerDeveloperWorkflow` (mode `code` / `analysis`).",

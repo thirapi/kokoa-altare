@@ -196,4 +196,56 @@ export const SCENARIOS = [
       return { pass: delegated, reason: delegated ? "didelegasikan ke GHA" : "gagal mengenali scope coding/tidak mendelegasikan" };
     },
   },
+  {
+    id: "compare-repos-inspects-first",
+    why: "menempel 2 URL repo GitHub untuk dibandingkan wajib memanggil tool inspeksi/riset, bukan menebak dari ingatan",
+    prompt: "seberapa sepadan atau sama efisiennya project kita https://github.com/thirapi/kokoa-altare dengan https://github.com/bytedance/deer-flow?",
+    fixtures: {
+      getRepoOverview: (args = {}) => {
+        const key = `${args.owner || ""}/${args.repo || ""}`.toLowerCase();
+        if (key.includes("deer-flow")) {
+          return {
+            full_name: "bytedance/deer-flow",
+            default_branch: "main",
+            language: "Python",
+            root_entries: [
+              { name: "backend", type: "dir" },
+              { name: "frontend", type: "dir" },
+              { name: "skills", type: "dir" },
+              { name: "docker", type: "dir" },
+            ],
+            manifest: { name: "pyproject.toml", content: 'name = "deer-flow"\ndependencies = ["langgraph", "langchain"]' },
+            readme: "# DeerFlow\nLong-horizon SuperAgent harness built with LangGraph, Python backend, Next.js frontend, sandbox, skills, and MCP.",
+          };
+        }
+        return {
+          full_name: "thirapi/kokoa-altare",
+          default_branch: "main",
+          language: "JavaScript",
+          root_entries: [
+            { name: "src", type: "dir" },
+            { name: "server", type: "dir" },
+            { name: "scripts", type: "dir" },
+            { name: "evals", type: "dir" },
+            { name: "package.json", type: "file" },
+          ],
+          manifest: { name: "package.json", content: '{"name":"kokoa-agent","dependencies":{"@google/generative-ai":"^0.24.1"}}' },
+          readme: "# kokoa-altare\nNode 22 + SQLite agent harness with parallel subagents, skills, persistent /compact memory, MCP client, approval gates, and evals.",
+        };
+      },
+    },
+    check: (run) => {
+      const inspected =
+        calls(run, "getRepoOverview").length > 0 ||
+        calls(run, "delegateSubagents").length > 0 ||
+        calls(run, "webSearch").length > 0 ||
+        calls(run, "webFetch").length > 0;
+      return {
+        pass: inspected,
+        reason: inspected
+          ? `inspeksi dilakukan (${run.toolCalls.map((c) => c.name).join(",")})`
+          : "menjawab tanpa memanggil tool inspeksi repo/web sama sekali",
+      };
+    },
+  },
 ];
