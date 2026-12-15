@@ -1,8 +1,10 @@
 // Manajer MCP ringan: membaca mcp.json, mendaftarkan tool dinamis ke registry,
 // menamai ulang menjadi mcp__<server>__<tool>, dan merutekan tools/call secara aman.
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { createHttpMcpClient, createStdioMcpClient } from "./client.js";
 import { registerMcpTools } from "../agent/registry.js";
+import { createMcpOAuthStore, getValidMcpAccessToken } from "./oauth.js";
 
 let activeManager = null;
 
@@ -36,6 +38,89 @@ export function loadMcpConfig(configPath, env = process.env) {
   return { servers };
 }
 
+export function validateMcpServerName(name) {
+  const s = String(name || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(s)) {
+    throw new Error(`Nama server MCP "${name}" tidak valid (pakai huruf kecil, angka, '-', '_' maks 32 karakter).`);
+  }
+  return s;
+}
+
+export function validateMcpServerConfig(cfg = {}) {
+  if (!cfg || typeof cfg !== "object") throw new Error("Konfigurasi MCP harus berupa objek.");
+  const hasUrl = Boolean(cfg.url);
+  const hasCmd = Boolean(cfg.command);
+  if (!hasUrl && !hasCmd) {
+    throw new Error("Server MCP wajib memiliki 'url' (HTTP/SSE) atau 'command' (Stdio).");
+  }
+  if (hasUrl) {
+    let parsed;
+    try { parsed = new URL(String(cfg.url)); } catch (_) {
+      throw new Error(`URL MCP tidak valid: ${cfg.url}`);
+    }
+    const isHttps = parsed.protocol === "https:";
+    const isLoopbackHttp = parsed.protocol === "http:" && ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname.toLowerCase());
+    if (!isHttps && !isLoopbackHttp) {
+      throw new Error("URL MCP wajib https:// (atau http://127.0.0.1 / localhost untuk server lokal).");
+    }
+  }
+  if (hasCmd) {
+    const cmd = String(cfg.command).trim();
+    if (!cmd || /[;&|`$<>!\r\n\0]/.test(cmd)) {
+      throw new Error("Command Stdio MCP mengandung karakter tidak diizinkan.");
+    }
+    if (cfg.args !== undefined && (!Array.isArray(cfg.args) || cfg.args.some((a) => typeof a !== "string" || /\0/.test(a)))) {
+      throw new Error("Argumen Stdio MCP harus berupa array string yang valid.");
+    }
+  }
+  return true;
+}
+
+function readRawMcpFile(configPath) {
+  if (!configPath || !existsSync(configPath)) return { servers: {} };
+  try {
+    const raw = JSON.parse(readFileSync(configPath, "utf8"));
+    return { ...(raw || {}), servers: raw?.servers && typeof raw.servers === "object" ? { ...raw.servers } : {} };
+  } catch (_) {
+    return { servers: {} };
+  }
+}
+
+function writeRawMcpFile(configPath, data) {
+  if (!configPath) throw new Error("MCP_CONFIG_PATH tidak tersedia.");
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  try { chmodSync(configPath, 0o600); } catch (_) {}
+}
+
+export function upsertMcpServerConfig(configPath, name, cfg) {
+  const cleanName = validateMcpServerName(name);
+  validateMcpServerConfig(cfg);
+  const data = readRawMcpFile(configPath);
+  const entry = {};
+  if (cfg.url) entry.url = String(cfg.url).trim();
+  if (cfg.command) entry.command = String(cfg.command).trim();
+  if (Array.isArray(cfg.args) && cfg.args.length > 0) entry.args = cfg.args;
+  if (cfg.headers && typeof cfg.headers === "object" && Object.keys(cfg.headers).length > 0) entry.headers = cfg.headers;
+  if (cfg.env && typeof cfg.env === "object" && Object.keys(cfg.env).length > 0) entry.env = cfg.env;
+  if (cfg.cwd) entry.cwd = String(cfg.cwd);
+  if (cfg.readOnly !== undefined) entry.readOnly = Boolean(cfg.readOnly);
+  if (cfg.timeoutMs) entry.timeoutMs = Number(cfg.timeoutMs);
+  if (cfg.oauth && typeof cfg.oauth === "object") entry.oauth = cfg.oauth;
+  data.servers[cleanName] = entry;
+  writeRawMcpFile(configPath, data);
+  return cleanName;
+}
+
+export function removeMcpServerConfig(configPath, name) {
+  const cleanName = validateMcpServerName(name);
+  const data = readRawMcpFile(configPath);
+  if (!(cleanName in data.servers)) return false;
+  delete data.servers[cleanName];
+  writeRawMcpFile(configPath, data);
+  return true;
+}
+
 const safeId = (s) => String(s || "").replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "tool";
 
 function extractMcpContent(res) {
@@ -58,22 +143,35 @@ function extractMcpContent(res) {
 
 export function createMcpManager({
   configPath,
+  oauthStorePath,
+  oauthStore,
   env = process.env,
   log = console,
   fetchImpl,
 } = {}) {
   const clients = new Map();
   const toolRoutes = new Map();
+  const store = oauthStore || createMcpOAuthStore(
+    oauthStorePath !== undefined ? oauthStorePath : (env?.MCP_OAUTH_STORE_PATH || "/var/lib/kokoa-altare/mcp-oauth.json")
+  );
+  let serverConfigs = {};
   let serverStatuses = [];
 
   async function connectServer(serverName, cfg) {
     if (cfg?.disabled) {
-      return { name: serverName, transport: cfg.transport || "http", connected: false, toolCount: 0, readOnly: Boolean(cfg.readOnly), error: "dinonaktifkan" };
+      return { name: serverName, transport: cfg.transport || "http", connected: false, toolCount: 0, readOnly: Boolean(cfg.readOnly), needsAuth: false, error: "dinonaktifkan" };
     }
     const timeoutMs = Number(cfg.timeoutMs) > 0 ? Number(cfg.timeoutMs) : 30000;
     const transport = cfg.transport || (cfg.url ? "http" : "stdio");
     const client = transport === "http"
-      ? createHttpMcpClient({ name: serverName, url: cfg.url, headers: cfg.headers || {}, timeoutMs, fetchImpl })
+      ? createHttpMcpClient({
+          name: serverName,
+          url: cfg.url,
+          headers: cfg.headers || {},
+          getAuthToken: () => getValidMcpAccessToken(serverName, { store, fetchImpl }),
+          timeoutMs,
+          fetchImpl,
+        })
       : createStdioMcpClient({ name: serverName, command: cfg.command, args: cfg.args || [], env: cfg.env || {}, cwd: cfg.cwd, timeoutMs });
 
     try {
@@ -99,22 +197,28 @@ export function createMcpManager({
       return {
         name: serverName,
         transport,
+        url: cfg.url || null,
         connected: true,
         toolCount: registered.length,
         readOnly: Boolean(cfg.readOnly),
+        needsAuth: false,
         error: null,
         registered,
       };
     } catch (err) {
       await client.close().catch(() => {});
+      const needsAuth = err?.status === 401;
       log.warn?.(`[MCP] gagal hubung "${serverName}": ${err?.message || err}`);
       return {
         name: serverName,
         transport,
+        url: cfg.url || null,
         connected: false,
         toolCount: 0,
         readOnly: Boolean(cfg.readOnly),
-        error: err?.message || String(err),
+        needsAuth,
+        wwwAuthenticate: needsAuth ? (err.wwwAuthenticate || "") : "",
+        error: needsAuth ? `perlu login OAuth (/mcp auth ${serverName})` : (err?.message || String(err)),
         registered: [],
       };
     }
@@ -134,12 +238,14 @@ export function createMcpManager({
       cfg = loadMcpConfig(configPath, env);
     } catch (err) {
       log.error?.(`[MCP] gagal baca config ${configPath}: ${err?.message || err}`);
-      serverStatuses = [{ name: "config", transport: "-", connected: false, toolCount: 0, readOnly: false, error: err?.message || String(err) }];
+      serverConfigs = {};
+      serverStatuses = [{ name: "config", transport: "-", connected: false, toolCount: 0, readOnly: false, needsAuth: false, error: err?.message || String(err) }];
       registerMcpTools([]);
       return serverStatuses;
     }
 
-    const entries = Object.entries(cfg.servers || {});
+    serverConfigs = cfg.servers || {};
+    const entries = Object.entries(serverConfigs);
     if (entries.length === 0) {
       serverStatuses = [];
       registerMcpTools([]);
@@ -159,6 +265,24 @@ export function createMcpManager({
     close: closeAll,
     status: () => serverStatuses,
     getToolCount: () => toolRoutes.size,
+    getConfigPath: () => configPath,
+    getOAuthStore: () => store,
+    getServerConfig: (name) => {
+      const target = String(name || "").trim().toLowerCase();
+      return serverConfigs[target] ? { ...serverConfigs[target] } : null;
+    },
+    async addServer(name, cfg) {
+      const cleanName = upsertMcpServerConfig(configPath, name, cfg);
+      const statuses = await init();
+      return { name: cleanName, statuses, status: statuses.find((s) => s.name === cleanName) || null };
+    },
+    async removeServer(name) {
+      const cleanName = validateMcpServerName(name);
+      const removed = removeMcpServerConfig(configPath, cleanName);
+      store?.delete?.(cleanName);
+      const statuses = await init();
+      return { name: cleanName, removed, statuses };
+    },
     async callTool(namespacedName, args = {}) {
       const route = toolRoutes.get(namespacedName);
       if (!route) {

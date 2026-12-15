@@ -1,7 +1,7 @@
 import { callGitHubAPI } from "../services/github.js";
 import { bufferToBase64 } from "../utils/array.js";
 import { webSearch, webFetch, imageSearch, songSearch, youtubeSearch, freeMusicSearch, youtubeMp3, isMp3ConverterUrl } from "../services/search.js";
-import { sendTelegramPhoto, sendTelegramAudio, sendTelegramAudioUpload, sendTelegramDocument, getTelegramUserInfo } from "../services/telegram.js";
+import { sendTelegramPhoto, sendTelegramAudio, sendTelegramAudioUpload, sendTelegramDocument, sendTelegramMessage, getTelegramUserInfo } from "../services/telegram.js";
 import {
   getTrelloBoard,
   getTrelloLists,
@@ -29,6 +29,7 @@ import {
 
 import { withCoAuthor, coAuthorTrailer, ownerIdentity, withPrFooter } from "../utils/attribution.js";
 import { getActiveMcpManager } from "../mcp/manager.js";
+import { beginMcpOAuthPrompt } from "../mcp/oauth.js";
 
 // Merge hanya bila PR bisa di-merge dan CI tidak gagal/masih berjalan.
 // Dilempar sebagai error -> user diberi tahu alasannya (lihat grantedToolFailure).
@@ -551,6 +552,59 @@ export async function executeTool(name, args, env, chatId) {
     }
     case "createTrelloBoard": {
       return await createTrelloBoard(env, chatId, args.name, args.desc);
+    }
+    case "listMcpServers": {
+      const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+      if (!mgr) return { tool_count: 0, servers: [], note: "MCP manager belum aktif." };
+      return { tool_count: mgr.getToolCount(), servers: mgr.status() };
+    }
+    case "installMcpServer": {
+      const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+      if (!mgr) return { error: "MCP manager belum diinisialisasi di host ini." };
+      const cfg = {};
+      if (args.url) cfg.url = args.url;
+      if (args.command) cfg.command = args.command;
+      if (Array.isArray(args.args)) cfg.args = args.args;
+      if (args.headers && typeof args.headers === "object") cfg.headers = args.headers;
+      if (args.readOnly !== undefined) cfg.readOnly = Boolean(args.readOnly);
+      const { name, status } = await mgr.addServer(args.name, cfg);
+      if (status?.needsAuth && status.url) {
+        try {
+          const started = await beginMcpOAuthPrompt({
+            serverName: name,
+            mcpUrl: status.url,
+            chatId,
+            env,
+            wwwAuthenticate: status.wwwAuthenticate || "",
+            store: mgr.getOAuthStore?.(),
+            sendMessage: sendTelegramMessage,
+          });
+          return {
+            status: "needs_auth",
+            server: name,
+            authUrl: started.authUrl,
+            message: `Server "${name}" terpasang, tombol login OAuth sudah dikirim ke user.`,
+          };
+        } catch (oauthErr) {
+          return {
+            status: "needs_auth_manual",
+            server: name,
+            error: `Server "${name}" butuh OAuth tapi discovery/DCR gagal: ${oauthErr?.message || oauthErr}`,
+          };
+        }
+      }
+      return {
+        status: status?.connected ? "connected" : "error",
+        server: name,
+        tool_count: status?.toolCount || 0,
+        error: status?.error || null,
+      };
+    }
+    case "removeMcpServer": {
+      const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+      if (!mgr) return { error: "MCP manager belum diinisialisasi di host ini." };
+      const res = await mgr.removeServer(args.name);
+      return { removed: res.removed, server: res.name, remaining_tools: mgr.getToolCount() };
     }
     default: {
       if (String(name).startsWith("mcp__")) {

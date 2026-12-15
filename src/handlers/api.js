@@ -25,6 +25,50 @@ export async function handleAPI(request, env, ctx) {
     });
   }
 
+  // OAuth 2.1 callback untuk Remote MCP server (terbuka ke browser user, dilindungi state KV sekali-pakai TTL 10 menit).
+  if (path === "/api/mcp-oauth/callback") {
+    const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
+    const htmlPage = (title, body, status = 200) => new Response(
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font-family:system-ui,sans-serif;max-width:520px;margin:60px auto;padding:0 20px;line-height:1.5;color:#222}code{background:#f3f4f6;padding:2px 6px;border-radius:4px}</style></head><body><h2>${esc(title)}</h2><p>${body}</p></body></html>`,
+      { status, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
+    const oauthErr = url.searchParams.get("error");
+    if (oauthErr) {
+      const desc = url.searchParams.get("error_description") || oauthErr;
+      return htmlPage("Otorisasi MCP Dibatalkan", esc(desc), 400);
+    }
+    const code = url.searchParams.get("code");
+    const state = url.searchParams.get("state");
+    if (!code || !state) {
+      return htmlPage("Callback OAuth Tidak Lengkap", "Parameter <code>code</code> dan <code>state</code> wajib ada.", 400);
+    }
+    try {
+      const { completeMcpOAuth } = await import("../mcp/oauth.js");
+      const { getActiveMcpManager } = await import("../mcp/manager.js");
+      const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+      const done = await completeMcpOAuth({ code, state, env, store: mgr?.getOAuthStore?.() });
+      let toolCount = 0;
+      if (mgr) {
+        const statuses = await mgr.reload();
+        toolCount = statuses.find((s) => s.name === done.serverName)?.toolCount || 0;
+      }
+      if (env.TELEGRAM_BOT_TOKEN && done.chatId) {
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          done.chatId,
+          `MCP *${done.serverName}* berhasil terhubung! (${toolCount} tool aktif)`,
+        );
+      }
+      return htmlPage(
+        "MCP Berhasil Terhubung",
+        `Server <code>${esc(done.serverName)}</code> sudah terautentikasi (${toolCount} tool aktif). Kamu boleh menutup halaman ini dan kembali ke Telegram.`,
+        200,
+      );
+    } catch (err) {
+      return htmlPage("Gagal Menghubungkan MCP", esc(err?.message || "State tidak valid atau kedaluwarsa."), 400);
+    }
+  }
+
   // Semua endpoint /api/* lain hanya untuk GHA runner & admin (fail-closed).
   if (!isAuthorizedRequest(request, env)) {
     return new Response("Unauthorized", { status: 401 });

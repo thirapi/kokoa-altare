@@ -347,29 +347,133 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
-    if (normalizedText === "/mcp" || normalizedText === "/mcp reload") {
+    if (normalizedText === "/mcp" || normalizedText.startsWith("/mcp ")) {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);
+        const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+        const renderStatuses = (statuses, toolCount) => {
+          if (!statuses || statuses.length === 0) {
+            return "belum ada server MCP yang dikonfigurasi. tambahkan via `/mcp add <nama> <url>` atau `/etc/kokoa-altare/mcp.json`.";
+          }
+          const lines = statuses.map((s) => {
+            const st = s.connected
+              ? `✅ ${s.toolCount} tool`
+              : (s.needsAuth ? `🔐 perlu auth (/mcp auth ${escHtml(s.name)})` : `❌ ${escHtml(s.error || "offline")}`);
+            return `• <b>${escHtml(s.name)}</b> (${escHtml(s.transport)}) — ${st}${s.readOnly ? " [read-only]" : ""}`;
+          });
+          return `<b>Status Server MCP (${toolCount} tool):</b>\n\n${lines.join("\n")}`;
+        };
+
         try {
           const { getActiveMcpManager } = await import("../mcp/manager.js");
+          const { beginMcpOAuthPrompt, completeMcpOAuth, parseOAuthCallbackInput } = await import("../mcp/oauth.js");
           const mgr = env?.MCP_MANAGER || getActiveMcpManager();
           if (!mgr) {
             await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "MCP client belum diinisialisasi di host ini.");
             return;
           }
-          const statuses = normalizedText === "/mcp reload" ? await mgr.reload() : mgr.status();
-          if (!statuses || statuses.length === 0) {
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "belum ada server MCP yang dikonfigurasi (cek `/etc/kokoa-altare/mcp.json`).");
+
+          const tokens = text.trim().split(/\s+/);
+          const sub = (tokens[1] || "").toLowerCase();
+
+          if (!sub || sub === "reload") {
+            const statuses = sub === "reload" ? await mgr.reload() : mgr.status();
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, renderStatuses(statuses, mgr.getToolCount()));
             return;
           }
-          const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
-          const lines = statuses.map((s) =>
-            `• <b>${escHtml(s.name)}</b> (${escHtml(s.transport)}) — ${s.connected ? `✅ ${s.toolCount} tool` : `❌ ${escHtml(s.error || "offline")}`}${s.readOnly ? " [read-only]" : ""}`
+
+          if (sub === "add") {
+            const name = tokens[2];
+            const url = tokens[3];
+            if (!name || !url) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: `/mcp add &lt;nama&gt; &lt;url&gt;`");
+              return;
+            }
+            const { name: cleanName, status } = await mgr.addServer(name, { url });
+            if (status?.needsAuth && status.url) {
+              await beginMcpOAuthPrompt({
+                serverName: cleanName,
+                mcpUrl: status.url,
+                chatId,
+                env,
+                wwwAuthenticate: status.wwwAuthenticate || "",
+                store: mgr.getOAuthStore?.(),
+                sendMessage: sendTelegramMessage,
+              });
+              return;
+            }
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              status?.connected
+                ? `✅ MCP <b>${escHtml(cleanName)}</b> terpasang (${status.toolCount} tool aktif).`
+                : `⚠️ MCP <b>${escHtml(cleanName)}</b> disimpan, tapi belum tersambung: ${escHtml(status?.error || "offline")}`,
+            );
+            return;
+          }
+
+          if (sub === "auth") {
+            const name = (tokens[2] || "").toLowerCase();
+            if (!name) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: `/mcp auth &lt;nama&gt;`");
+              return;
+            }
+            const cfg = mgr.getServerConfig?.(name);
+            const st = mgr.status().find((s) => s.name === name);
+            const mcpUrl = cfg?.url || st?.url;
+            if (!mcpUrl) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `server MCP <b>${escHtml(name)}</b> belum terdaftar atau tidak memakai URL HTTP.`);
+              return;
+            }
+            await beginMcpOAuthPrompt({
+              serverName: name,
+              mcpUrl,
+              chatId,
+              env,
+              wwwAuthenticate: st?.wwwAuthenticate || "",
+              store: mgr.getOAuthStore?.(),
+              sendMessage: sendTelegramMessage,
+            });
+            return;
+          }
+
+          if (sub === "callback") {
+            const rawCb = tokens.slice(2).join(" ");
+            const parsed = parseOAuthCallbackInput(rawCb);
+            if (!parsed) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: `/mcp callback &lt;url_redirect_oauth&gt;` (harus berisi code &amp; state).");
+              return;
+            }
+            const done = await completeMcpOAuth({ code: parsed.code, state: parsed.state, env, store: mgr.getOAuthStore?.() });
+            const statuses = await mgr.reload();
+            const cnt = statuses.find((s) => s.name === done.serverName)?.toolCount || 0;
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `✅ MCP <b>${escHtml(done.serverName)}</b> berhasil terhubung (${cnt} tool aktif)!`);
+            return;
+          }
+
+          if (sub === "remove" || sub === "rm") {
+            const name = tokens[2];
+            if (!name) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: `/mcp remove &lt;nama&gt;`");
+              return;
+            }
+            const res = await mgr.removeServer(name);
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              res.removed ? `🗑️ MCP <b>${escHtml(res.name)}</b> dihapus (${mgr.getToolCount()} tool tersisa).` : `server MCP <b>${escHtml(res.name)}</b> tidak ditemukan.`,
+            );
+            return;
+          }
+
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "perintah /mcp:\n• `/mcp` — lihat status\n• `/mcp reload` — muat ulang\n• `/mcp add &lt;nama&gt; &lt;url&gt;` — pasang remote MCP\n• `/mcp auth &lt;nama&gt;` — login OAuth\n• `/mcp callback &lt;url&gt;` — selesaikan OAuth manual\n• `/mcp remove &lt;nama&gt;` — hapus server",
           );
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `<b>Status Server MCP (${mgr.getToolCount()} tool):</b>\n\n${lines.join("\n")}`);
         } catch (err) {
           console.error("MCP command error:", err);
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "gagal memproses perintah /mcp.");
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `gagal memproses /mcp: ${escHtml(err?.message || err)}`);
         }
       })());
       return new Response("OK", { status: 200 });

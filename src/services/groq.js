@@ -53,6 +53,7 @@ const ESSENTIAL_TOOLS = [
   'createTaskPlan', 'getTaskPlan', 'updateTaskStatus', 'clearTaskPlan',
   'webSearch', 'webFetch', 'inspectTelegramUser',
   'delegateSubagents',
+  'listMcpServers', 'installMcpServer', 'removeMcpServer',
   'triggerDeveloperWorkflow', 'checkWorkflowStatus',
 ];
 
@@ -91,6 +92,7 @@ const GITHUB_TOOLS = [
 const GROQ_DROPPED_TOOLS = new Set([
   'mergePullRequest', 'addLabels', 'assignUser', 'createIssueComment',
   'updateIssueState', 'updatePRState', 'deleteFile', 'delegateSubagents',
+  'installMcpServer', 'removeMcpServer',
 ]);
 
 const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',

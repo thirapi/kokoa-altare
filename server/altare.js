@@ -213,6 +213,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
 
   const mcpManager = createMcpManager({
     configPath: pe.MCP_CONFIG_PATH || "/etc/kokoa-altare/mcp.json",
+    oauthStorePath: pe.MCP_OAUTH_STORE_PATH || join(dataDir, "mcp-oauth.json"),
     env: pe,
   });
   setActiveMcpManager(mcpManager);

@@ -493,6 +493,64 @@ export const githubTools = [
         },
       },
       {
+        name: "listMcpServers",
+        description: "Melihat daftar server MCP yang terpasang di Altare beserta status koneksi, jumlah tool, dan apakah butuh login OAuth.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "installMcpServer",
+        description: "Memasang dan mengaktifkan server MCP baru ke konfigurasi bot (HTTP/SSE remote atau command Stdio lokal) lalu reload otomatis. Bila server memakai OAuth 2.1 (401), otomatis mengirimkan link tombol login ke chat user.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: {
+              type: "STRING",
+              description: "Nama unik server MCP (huruf kecil, angka, '-' atau '_', mis. notion, siadin, linear).",
+            },
+            url: {
+              type: "STRING",
+              description: "URL endpoint Remote MCP (wajib https:// atau http://127.0.0.1 / localhost).",
+            },
+            command: {
+              type: "STRING",
+              description: "Opsional (untuk Stdio MCP lokal): nama biner command (mis. npx atau node).",
+            },
+            args: {
+              type: "ARRAY",
+              items: { type: "STRING" },
+              description: "Opsional: daftar argumen untuk command Stdio.",
+            },
+            readOnly: {
+              type: "BOOLEAN",
+              description: "Set true bila seluruh tool di server MCP ini read-only.",
+            },
+            headers: {
+              type: "OBJECT",
+              description: "Opsional: header HTTP tambahan (hindari hardcode token jika pakai OAuth).",
+            },
+          },
+          required: ["name"],
+        },
+      },
+      {
+        name: "removeMcpServer",
+        description: "Menghapus server MCP dan token OAuth-nya dari konfigurasi bot lalu reload.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: {
+              type: "STRING",
+              description: "Nama server MCP yang ingin dihapus.",
+            },
+          },
+          required: ["name"],
+        },
+      },
+      {
         name: "imageSearch",
         description: "Mencari gambar dari internet. Hasil berupa judul, URL halaman sumber, dan URL gambar langsung (sudah dicek masih hidup). Pakai kata kunci bahasa Inggris bila hasil kosong. Panggil sendPhoto setelahnya untuk mengirim gambar pilihan ke chat, teruskan imageUrl APA ADANYA tanpa diketik ulang/diubah.",
         parameters: {

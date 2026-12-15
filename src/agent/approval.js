@@ -15,6 +15,8 @@ export const HIGH_RISK_TOOLS = new Set([
   'createOrUpdateFile',
   'deleteFile',
   'mergePullRequest',
+  'installMcpServer',
+  'removeMcpServer',
 ]);
 
 // runCommand di workspace Spaces: bebas, KECUALI perintah yang menyentuh dunia luar.

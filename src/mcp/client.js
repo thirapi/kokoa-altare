@@ -22,6 +22,7 @@ export function createHttpMcpClient({
   name = "mcp-http",
   url,
   headers = {},
+  getAuthToken = null,
   timeoutMs = 30000,
   fetchImpl = (...args) => fetch(...args),
 } = {}) {
@@ -40,6 +41,10 @@ export function createHttpMcpClient({
       Accept: "application/json, text/event-stream",
       ...headers,
     };
+    if (typeof getAuthToken === "function" && !reqHeaders.Authorization && !reqHeaders.authorization) {
+      const token = await getAuthToken().catch(() => null);
+      if (token) reqHeaders.Authorization = `Bearer ${token}`;
+    }
     if (sessionId) reqHeaders["Mcp-Session-Id"] = sessionId;
 
     const res = await fetchImpl(url, {
@@ -55,7 +60,10 @@ export function createHttpMcpClient({
     if (isNotification) return null;
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw new Error(`MCP HTTP ${res.status} (${name}): ${errText.slice(0, 200)}`);
+      const err = new Error(`MCP HTTP ${res.status} (${name}): ${errText.slice(0, 200)}`);
+      err.status = res.status;
+      err.wwwAuthenticate = res.headers?.get?.("www-authenticate") || "";
+      throw err;
     }
 
     const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();

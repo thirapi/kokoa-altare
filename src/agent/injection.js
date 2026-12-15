@@ -19,6 +19,7 @@ export const EXTERNAL_WRITE_TOOLS = new Set([
   "createOrUpdateFile", "deleteFile", "createGitHubIssue", "createIssueComment", "createPullRequest",
   "mergePullRequest", "updateIssueState", "updatePRState", "addLabels", "assignUser", "createBranch",
   "triggerDeveloperWorkflow", "runCommand", "executeCommand", "cloneRepo",
+  "installMcpServer", "removeMcpServer",
 ]);
 
 const INJECTION_PATTERNS = [
