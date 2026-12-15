@@ -870,6 +870,56 @@ export const githubTools = [
           required: ["reminder_id"],
         },
       },
+      {
+        name: "createRoutine",
+        description: "Membuat tugas proaktif terjadwal (routine) yang menjalankan agent + tool (MCP SiAdin/Kulino, Trello, webSearch, dll.) secara otomatis sesuai jadwal WIB dan mengirim hasilnya ke Telegram.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            name: { type: "STRING", description: "Nama singkat routine (mis. 'Briefing Pagi', 'Monitor Presensi')." },
+            prompt: { type: "STRING", description: "Instruksi jelas yang akan dijalankan agent setiap jadwal jatuh tempo." },
+            scheduleType: { type: "STRING", description: "'daily' untuk jam tetap tiap hari, atau 'interval' untuk pengulangan setiap N menit." },
+            scheduleValue: { type: "STRING", description: "Jika daily: jam 'HH:MM' WIB (mis. '06:30'). Jika interval: jumlah menit 5..1440 (mis. '20')." },
+            activeDays: { type: "STRING", description: "Opsional: 'weekdays' (Senin-Jumat), atau angka hari '1,2,3,4,5' (0=Min..6=Sab). Kosongkan untuk setiap hari." },
+            windowStart: { type: "STRING", description: "Opsional (untuk interval): jam mulai 'HH:MM' WIB (mis. '07:00')." },
+            windowEnd: { type: "STRING", description: "Opsional (untuk interval): jam selesai 'HH:MM' WIB (mis. '18:00')." },
+            silentIfOk: { type: "BOOLEAN", description: "Jika true, tidak mengirim pesan Telegram bila tidak ada hal baru/aktif (balas [NO_ALERT]). Cocok untuk monitor berkala." },
+          },
+          required: ["name", "prompt", "scheduleType", "scheduleValue"],
+        },
+      },
+      {
+        name: "listRoutines",
+        description: "Melihat daftar seluruh proactive routine milik user beserta jadwal, status aktif, dan status eksekusi terakhir.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "toggleRoutine",
+        description: "Mengaktifkan atau menjeda proactive routine berdasarkan ID.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            id: { type: "NUMBER", description: "ID routine." },
+            enabled: { type: "BOOLEAN", description: "true untuk aktifkan, false untuk jeda." },
+          },
+          required: ["id", "enabled"],
+        },
+      },
+      {
+        name: "deleteRoutine",
+        description: "Menghapus proactive routine secara permanen berdasarkan ID.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            id: { type: "NUMBER", description: "ID routine yang akan dihapus." },
+          },
+          required: ["id"],
+        },
+      },
     ],
   },
 ];

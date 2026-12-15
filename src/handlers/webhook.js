@@ -479,6 +479,89 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
+    if (normalizedText === "/routine" || normalizedText.startsWith("/routine ")) {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+        try {
+          const { getRoutines, getRoutineById, setRoutineEnabled, deleteRoutine } = await import("../db/index.js");
+          const { formatRoutineSummary, runRoutine } = await import("../agent/routines.js");
+          const tokens = text.trim().split(/\s+/);
+          const sub = (tokens[1] || "").toLowerCase();
+          const argId = Number(tokens[2]);
+
+          if (!sub || sub === "list") {
+            const list = await getRoutines(env, chatId);
+            const body = list.length === 0
+              ? "belum ada routine proaktif terjadwal.\n\ncontoh buat lewat chat:\n<i>\"buatin routine jam 06:30 WIB tiap senin-jumat buat cek jadwal + deadline kulino hari ini\"</i>"
+              : `<b>Proactive Routines (${list.length}):</b>\n\n${list.map(formatRoutineSummary).join("\n")}\n\nperintah: <code>/routine run &lt;id&gt;</code> · <code>/routine off &lt;id&gt;</code> · <code>/routine on &lt;id&gt;</code> · <code>/routine delete &lt;id&gt;</code>`;
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, body);
+            return;
+          }
+
+          if (sub === "run") {
+            if (!Number.isInteger(argId) || argId <= 0) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: <code>/routine run &lt;id&gt;</code>");
+              return;
+            }
+            const routine = await getRoutineById(env, chatId, argId);
+            if (!routine) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `routine #${argId} tidak ditemukan.`);
+              return;
+            }
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `⏳ menjalankan routine <b>#${argId} ${escHtml(routine.name)}</b>...`);
+            const outcome = await runRoutine(routine, env);
+            if (outcome.status === "no_alert") {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `✅ routine <b>#${argId}</b> selesai: tidak ada alert baru (<code>[NO_ALERT]</code>).`);
+            } else if (outcome.status === "busy") {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `⏳ chat sedang sibuk memproses pesan lain, coba lagi sebentar.`);
+            } else if (outcome.status === "error") {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `❌ routine <b>#${argId}</b> gagal: ${escHtml(outcome.error || "unknown")}`);
+            }
+            return;
+          }
+
+          if (sub === "on" || sub === "off") {
+            if (!Number.isInteger(argId) || argId <= 0) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `format: <code>/routine ${sub} &lt;id&gt;</code>`);
+              return;
+            }
+            const ok = await setRoutineEnabled(env, chatId, argId, sub === "on");
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              ok ? `routine #${argId} ${sub === "on" ? "diaktifkan 🟢" : "dijeda ⏸️"}.` : `routine #${argId} tidak ditemukan.`,
+            );
+            return;
+          }
+
+          if (sub === "delete" || sub === "rm") {
+            if (!Number.isInteger(argId) || argId <= 0) {
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "format: <code>/routine delete &lt;id&gt;</code>");
+              return;
+            }
+            const ok = await deleteRoutine(env, chatId, argId);
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              ok ? `🗑️ routine #${argId} dihapus.` : `routine #${argId} tidak ditemukan.`,
+            );
+            return;
+          }
+
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "perintah /routine:\n• <code>/routine</code> — lihat daftar\n• <code>/routine run &lt;id&gt;</code> — jalankan sekarang\n• <code>/routine on &lt;id&gt;</code> / <code>off &lt;id&gt;</code>\n• <code>/routine delete &lt;id&gt;</code> — hapus",
+          );
+        } catch (err) {
+          console.error("Routine command error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `gagal memproses /routine: ${escHtml(err?.message || err)}`);
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
     if (normalizedText === "/policy" || normalizedText === "/policy reload") {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);

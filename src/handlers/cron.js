@@ -1,5 +1,6 @@
 import { getDueReminders, markReminderTriggered } from "../db/index.js";
 import { sendTelegramMessage } from "../services/telegram.js";
+import { runDueRoutines } from "../agent/routines.js";
 
 // Akun bot (pemilik GITHUB_PAT_TOKEN) otomatis menerima undangan collaborator —
 // HANYA dari pemilik (OWNER_GITHUB_LOGIN, default thirapi). Undangan lain diabaikan.
@@ -22,7 +23,7 @@ export async function acceptOwnerInvitations(env) {
   return accepted;
 }
 
-export async function handleCron(event, env) {
+export async function handleCron(event, env, ctx) {
   // 1. Handle reminders
   const now = Math.floor(Date.now() / 1000);
   const due = await getDueReminders(env, now);
@@ -60,5 +61,14 @@ export async function handleCron(event, env) {
   const minute = new Date(event?.scheduledTime || Date.now()).getUTCMinutes();
   if (minute % 15 === 0) {
     await acceptOwnerInvitations(env).catch((e) => console.error("[Cron] cek undangan gagal:", e.message));
+  }
+
+  // 4. Jalankan proactive agentic routines yang jatuh tempo.
+  const nowMs = event?.scheduledTime || Date.now();
+  const routinesJob = runDueRoutines(env, nowMs).catch((e) => console.error("[Cron] routines error:", e?.message || e));
+  if (ctx?.waitUntil) {
+    ctx.waitUntil(routinesJob);
+  } else {
+    await routinesJob;
   }
 }

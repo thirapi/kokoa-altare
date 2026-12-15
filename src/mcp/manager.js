@@ -168,7 +168,7 @@ export function createMcpManager({
           name: serverName,
           url: cfg.url,
           headers: cfg.headers || {},
-          getAuthToken: () => getValidMcpAccessToken(serverName, { store, fetchImpl }),
+          getAuthToken: (opts) => getValidMcpAccessToken(serverName, { store, fetchImpl, forceRefresh: Boolean(opts?.forceRefresh) }),
           timeoutMs,
           fetchImpl,
         })

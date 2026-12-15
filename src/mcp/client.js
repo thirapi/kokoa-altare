@@ -30,7 +30,7 @@ export function createHttpMcpClient({
   let nextId = 1;
   let sessionId = null;
 
-  async function sendRpc(method, params, isNotification = false) {
+  async function sendRpc(method, params, isNotification = false, { retriedAuth = false, overrideToken = null } = {}) {
     const id = isNotification ? undefined : nextId++;
     const body = isNotification
       ? { jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) }
@@ -41,8 +41,9 @@ export function createHttpMcpClient({
       Accept: "application/json, text/event-stream",
       ...headers,
     };
-    if (typeof getAuthToken === "function" && !reqHeaders.Authorization && !reqHeaders.authorization) {
-      const token = await getAuthToken().catch(() => null);
+    const usedDynamicAuth = typeof getAuthToken === "function" && !reqHeaders.Authorization && !reqHeaders.authorization;
+    if (usedDynamicAuth) {
+      const token = overrideToken || await getAuthToken({ forceRefresh: false }).catch(() => null);
       if (token) reqHeaders.Authorization = `Bearer ${token}`;
     }
     if (sessionId) reqHeaders["Mcp-Session-Id"] = sessionId;
@@ -59,6 +60,12 @@ export function createHttpMcpClient({
 
     if (isNotification) return null;
     if (!res.ok) {
+      if (res.status === 401 && !retriedAuth && usedDynamicAuth) {
+        const freshToken = await getAuthToken({ forceRefresh: true }).catch(() => null);
+        if (freshToken) {
+          return await sendRpc(method, params, false, { retriedAuth: true, overrideToken: freshToken });
+        }
+      }
       const errText = await res.text().catch(() => "");
       const err = new Error(`MCP HTTP ${res.status} (${name}): ${errText.slice(0, 200)}`);
       err.status = res.status;

@@ -256,49 +256,63 @@ export async function completeMcpOAuth({ code, state, env, store, fetchImpl = DE
   };
 }
 
-export async function getValidMcpAccessToken(serverName, { store, fetchImpl = DEFAULT_FETCH } = {}) {
+const inFlightRefreshes = new Map();
+
+async function refreshMcpTokenOnce(serverName, entry, { store, fetchImpl = DEFAULT_FETCH } = {}) {
+  const form = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: entry.refreshToken,
+    client_id: entry.clientId,
+  });
+  if (entry.clientSecret) form.set("client_secret", entry.clientSecret);
+  if (entry.resource) form.set("resource", entry.resource);
+
+  const res = await fetchImpl(entry.tokenEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: form.toString(),
+    signal: AbortSignal.timeout(15000),
+  });
+  const tokenData = await res.json().catch(() => null);
+  if (!res.ok || !tokenData?.access_token) return null;
+
+  const expiresIn = Number(tokenData.expires_in);
+  const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0
+    ? Date.now() + expiresIn * 1000
+    : null;
+
+  store?.set?.(serverName, {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token || entry.refreshToken,
+    expiresAt,
+  });
+  return tokenData.access_token;
+}
+
+export async function getValidMcpAccessToken(serverName, { store, fetchImpl = DEFAULT_FETCH, forceRefresh = false } = {}) {
   const entry = store?.get?.(serverName);
   if (!entry) return null;
 
   const isFresh = entry.accessToken && (!entry.expiresAt || Date.now() < entry.expiresAt - 60_000);
-  if (isFresh) return entry.accessToken;
+  if (!forceRefresh && isFresh) return entry.accessToken;
 
   if (!entry.refreshToken || !entry.tokenEndpoint || !entry.clientId) {
     return null;
   }
 
-  try {
-    const form = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: entry.refreshToken,
-      client_id: entry.clientId,
-    });
-    if (entry.clientSecret) form.set("client_secret", entry.clientSecret);
-    if (entry.resource) form.set("resource", entry.resource);
-
-    const res = await fetchImpl(entry.tokenEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: form.toString(),
-      signal: AbortSignal.timeout(15000),
-    });
-    const tokenData = await res.json().catch(() => null);
-    if (!res.ok || !tokenData?.access_token) return null;
-
-    const expiresIn = Number(tokenData.expires_in);
-    const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0
-      ? Date.now() + expiresIn * 1000
-      : null;
-
-    store.set(serverName, {
-      accessToken: tokenData.access_token,
-      refreshToken: tokenData.refresh_token || entry.refreshToken,
-      expiresAt,
-    });
-    return tokenData.access_token;
-  } catch (_) {
-    return null;
+  const refreshKey = `${serverName}:${entry.tokenEndpoint}`;
+  const existingRefresh = inFlightRefreshes.get(refreshKey);
+  if (existingRefresh) {
+    return await existingRefresh;
   }
+
+  const promise = refreshMcpTokenOnce(serverName, entry, { store, fetchImpl })
+    .catch(() => null)
+    .finally(() => {
+      inFlightRefreshes.delete(refreshKey);
+    });
+  inFlightRefreshes.set(refreshKey, promise);
+  return await promise;
 }
 
 export function parseOAuthCallbackInput(input) {

@@ -86,3 +86,21 @@ CREATE TABLE IF NOT EXISTS chat_state (
   last_request_at INTEGER,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+CREATE TABLE IF NOT EXISTS routines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  schedule_type TEXT NOT NULL DEFAULT 'daily',
+  schedule_value TEXT NOT NULL,
+  active_days TEXT NOT NULL DEFAULT '',
+  window_start TEXT NOT NULL DEFAULT '',
+  window_end TEXT NOT NULL DEFAULT '',
+  silent_if_ok INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at INTEGER DEFAULT NULL,
+  last_status TEXT DEFAULT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_routines_enabled ON routines(enabled, chat_id);

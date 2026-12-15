@@ -228,4 +228,66 @@ describe("MCP OAuth 2.1 + Self-Installing Manager", () => {
     expect(mgr.getToolCount()).toBe(0);
     expect(mgr.getOAuthStore().get("siadin")).toBeNull();
   });
+
+  it("createHttpMcpClient otomatis refresh token saat HTTP 401 dan retry 1x, serta concurrent refresh dideduplikasi", async () => {
+    const store = createMcpOAuthStore(null);
+    store.set("siadin", {
+      clientId: "cid-1",
+      tokenEndpoint: "https://auth.siadin.local/token",
+      resource: "https://siadin.insm.web.id/api/mcp",
+      accessToken: "expired-access",
+      refreshToken: "valid-refresh-1",
+      expiresAt: Date.now() + 3600_000,
+    });
+
+    let tokenPostCount = 0;
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const u = String(url);
+      if (u === "https://auth.siadin.local/token") {
+        tokenPostCount++;
+        await new Promise((r) => setTimeout(r, 15));
+        return new Response(JSON.stringify({
+          access_token: "fresh-access-2",
+          refresh_token: "valid-refresh-2",
+          expires_in: 3600,
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (u === "https://siadin.insm.web.id/api/mcp") {
+        if (init.headers.Authorization === "Bearer expired-access") {
+          return new Response("invalid token", { status: 401 });
+        }
+        if (init.headers.Authorization === "Bearer fresh-access-2") {
+          const rpc = JSON.parse(init.body);
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] },
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response("unauthorized", { status: 401 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    // Uji deduplikasi concurrent forceRefresh
+    const [t1, t2] = await Promise.all([
+      getValidMcpAccessToken("siadin", { store, fetchImpl: fetchMock, forceRefresh: true }),
+      getValidMcpAccessToken("siadin", { store, fetchImpl: fetchMock, forceRefresh: true }),
+    ]);
+    expect(t1).toBe("fresh-access-2");
+    expect(t2).toBe("fresh-access-2");
+    expect(tokenPostCount).toBe(1);
+
+    // Kembalikan token kedaluwarsa untuk menguji client retry saat server balas 401
+    store.set("siadin", { accessToken: "expired-access", expiresAt: Date.now() + 3600_000 });
+    const client = createHttpMcpClient({
+      name: "siadin",
+      url: "https://siadin.insm.web.id/api/mcp",
+      getAuthToken: (opts) => getValidMcpAccessToken("siadin", { store, fetchImpl: fetchMock, forceRefresh: Boolean(opts?.forceRefresh) }),
+      fetchImpl: fetchMock,
+    });
+    const out = await client.callTool("siadin_profil", {});
+    expect(JSON.parse(out.content[0].text)).toEqual({ ok: true });
+    expect(tokenPostCount).toBe(2);
+  });
 });

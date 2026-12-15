@@ -7,6 +7,7 @@ const WRITE_TOOLS = new Set([
   'createPullRequest', 'mergePullRequest', 'updateIssueState', 'updatePRState',
   'addLabels', 'assignUser', 'remember', 'forget', 'createTaskPlan',
   'updateTaskStatus', 'clearTaskPlan', 'setReminder', 'deleteReminder',
+  'createRoutine', 'toggleRoutine', 'deleteRoutine',
   'triggerDeveloperWorkflow', 'runCommand', 'executeCommand',
   'sendPhoto', 'sendAudio', 'sendLegalFile'
 ]);

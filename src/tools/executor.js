@@ -25,7 +25,13 @@ import {
   addReminder,
   getReminders,
   deleteReminder,
+  addRoutine,
+  getRoutines,
+  setRoutineEnabled,
+  deleteRoutine,
 } from "../db/index.js";
+
+import { normalizeRoutineInput } from "../agent/routines.js";
 
 import { withCoAuthor, coAuthorTrailer, ownerIdentity, withPrFooter } from "../utils/attribution.js";
 import { getActiveMcpManager } from "../mcp/manager.js";
@@ -525,6 +531,49 @@ export async function executeTool(name, args, env, chatId) {
     case "deleteReminder": {
       await deleteReminder(env, chatId, args.reminder_id);
       return { message: `Pengingat #${args.reminder_id} udah dihapus.` };
+    }
+    case "createRoutine": {
+      const normalized = normalizeRoutineInput(args);
+      const id = await addRoutine(env, chatId, normalized);
+      if (!id) return { error: "Gagal menyimpan routine." };
+      return {
+        id,
+        ...normalized,
+        silentIfOk: Boolean(normalized.silentIfOk),
+        message: `Routine #${id} "${normalized.name}" berhasil dibuat.`,
+      };
+    }
+    case "listRoutines": {
+      const list = await getRoutines(env, chatId);
+      if (list.length === 0) return { routines: [], message: "Belum ada routine terjadwal." };
+      return {
+        routines: list.map((r) => ({
+          id: r.id,
+          name: r.name,
+          prompt: r.prompt,
+          scheduleType: r.schedule_type,
+          scheduleValue: r.schedule_value,
+          activeDays: r.active_days,
+          windowStart: r.window_start,
+          windowEnd: r.window_end,
+          silentIfOk: Boolean(r.silent_if_ok),
+          enabled: Boolean(r.enabled),
+          lastRunAt: r.last_run_at,
+          lastStatus: r.last_status,
+        })),
+      };
+    }
+    case "toggleRoutine": {
+      const ok = await setRoutineEnabled(env, chatId, args.id, args.enabled);
+      return ok
+        ? { id: args.id, enabled: Boolean(args.enabled), message: `Routine #${args.id} ${args.enabled ? "diaktifkan" : "dijeda"}.` }
+        : { error: `Routine #${args.id} tidak ditemukan.` };
+    }
+    case "deleteRoutine": {
+      const ok = await deleteRoutine(env, chatId, args.id);
+      return ok
+        ? { id: args.id, removed: true, message: `Routine #${args.id} berhasil dihapus.` }
+        : { error: `Routine #${args.id} tidak ditemukan.` };
     }
     case "getTrelloBoard": {
       return await getTrelloBoard(env, chatId, args.boardId);

@@ -7,6 +7,9 @@ vi.mock("../src/db/index.js", () => ({
   setMemory: vi.fn(), getMemory: vi.fn(), deleteMemory: vi.fn(), getAllMemories: vi.fn(async () => []),
   addTask: vi.fn(), getTasks: vi.fn(async () => []), updateTaskStatus: vi.fn(), createTasks: vi.fn(), clearTasks: vi.fn(),
   addReminder: vi.fn(), getReminders: vi.fn(async () => []), deleteReminder: vi.fn(),
+  addRoutine: vi.fn(), getRoutines: vi.fn(async () => []), getEnabledRoutines: vi.fn(async () => []),
+  getRoutineById: vi.fn(), setRoutineEnabled: vi.fn(), deleteRoutine: vi.fn(), markRoutineRun: vi.fn(),
+  acquireChatLock: vi.fn(async () => true), releaseChatLock: vi.fn(), addHistory: vi.fn(), saveTaskTrace: vi.fn(),
 }));
 vi.mock("../src/services/telegram.js", () => ({ sendTelegramMessage: vi.fn(), sendTelegramPhoto: vi.fn(), sendTelegramAudio: vi.fn(), getTelegramUserInfo: vi.fn() }));
 

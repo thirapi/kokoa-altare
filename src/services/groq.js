@@ -51,6 +51,7 @@ const openAITools = [...buildTools(githubTools), ...buildTools(trelloTools)];
 const ESSENTIAL_TOOLS = [
   'remember', 'recall', 'recallAll', 'forget',
   'setReminder', 'getReminders', 'deleteReminder',
+  'createRoutine', 'listRoutines', 'toggleRoutine', 'deleteRoutine',
   'createTaskPlan', 'getTaskPlan', 'updateTaskStatus', 'clearTaskPlan',
   'webSearch', 'webFetch', 'inspectTelegramUser',
   'delegateSubagents',
@@ -94,6 +95,7 @@ const GROQ_DROPPED_TOOLS = new Set([
   'mergePullRequest', 'addLabels', 'assignUser', 'createIssueComment',
   'updateIssueState', 'updatePRState', 'deleteFile', 'delegateSubagents',
   'installMcpServer', 'removeMcpServer',
+  'createRoutine', 'toggleRoutine', 'deleteRoutine',
 ]);
 
 const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',
@@ -173,6 +175,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
     "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch`, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer`. DILARANG meminta atau menyimpan password/kredensial login user ke memory (`remember`) — gunakan OAuth browser atau placeholder env `${ENV_VAR}`.",
     "- EKSEKUSI TUNTAS DALAM 1 GILIRAN: JANGAN pernah berhenti dengan kalimat janji seperti 'coba aku cek dulu', 'tunggu ya', atau 'aku lihat isi kelasnya' tanpa memanggil tool-nya di respons yang sama. Jika masih butuh tool lanjutan, LANGSUNG panggil sekarang sampai tuntas.",
+    "- Tugas proaktif terjadwal / morning briefing / monitor berkala (mis. cek jadwal tiap pagi, pantau presensi online tiap 20 menit, cek deadline Kulino) -> pakai `createRoutine` / `listRoutines` / `toggleRoutine` / `deleteRoutine` (pakai `silentIfOk: true` untuk monitor berkala agar tidak spam saat kosong).",
   ];
   if (isGeneralScope) return common.join("\n");
   return [

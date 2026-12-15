@@ -429,3 +429,105 @@ export async function pruneTaskTraces(env, maxAgeSeconds = 7 * 24 * 3600) {
     console.error("pruneTaskTraces error:", e.message);
   }
 }
+
+// ---- Proactive Agentic Routines ----
+export async function addRoutine(env, chatId, {
+  name,
+  prompt,
+  scheduleType = "daily",
+  scheduleValue,
+  activeDays = "",
+  windowStart = "",
+  windowEnd = "",
+  silentIfOk = 0,
+}) {
+  try {
+    const { results } = await env.DB.prepare(
+      `INSERT INTO routines (chat_id, name, prompt, schedule_type, schedule_value, active_days, window_start, window_end, silent_if_ok)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+    ).bind(
+      String(chatId),
+      name,
+      prompt,
+      scheduleType,
+      String(scheduleValue),
+      activeDays || "",
+      windowStart || "",
+      windowEnd || "",
+      silentIfOk ? 1 : 0,
+    ).all();
+    return results?.[0]?.id ?? null;
+  } catch (e) {
+    console.error("DB addRoutine error:", e);
+    return null;
+  }
+}
+
+export async function getRoutines(env, chatId) {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM routines WHERE chat_id = ? ORDER BY id ASC`
+    ).bind(String(chatId)).all();
+    return results || [];
+  } catch (e) {
+    console.error("DB getRoutines error:", e);
+    return [];
+  }
+}
+
+export async function getEnabledRoutines(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM routines WHERE enabled = 1 ORDER BY id ASC`
+    ).all();
+    return results || [];
+  } catch (e) {
+    console.error("DB getEnabledRoutines error:", e);
+    return [];
+  }
+}
+
+export async function getRoutineById(env, chatId, id) {
+  try {
+    return await env.DB.prepare(
+      `SELECT * FROM routines WHERE id = ? AND chat_id = ?`
+    ).bind(Number(id), String(chatId)).first();
+  } catch (e) {
+    console.error("DB getRoutineById error:", e);
+    return null;
+  }
+}
+
+export async function setRoutineEnabled(env, chatId, id, enabled) {
+  try {
+    const res = await env.DB.prepare(
+      `UPDATE routines SET enabled = ? WHERE id = ? AND chat_id = ?`
+    ).bind(enabled ? 1 : 0, Number(id), String(chatId)).run();
+    return Number(res?.meta?.changes || 0) > 0;
+  } catch (e) {
+    console.error("DB setRoutineEnabled error:", e);
+    return false;
+  }
+}
+
+export async function deleteRoutine(env, chatId, id) {
+  try {
+    const res = await env.DB.prepare(
+      `DELETE FROM routines WHERE id = ? AND chat_id = ?`
+    ).bind(Number(id), String(chatId)).run();
+    return Number(res?.meta?.changes || 0) > 0;
+  } catch (e) {
+    console.error("DB deleteRoutine error:", e);
+    return false;
+  }
+}
+
+export async function markRoutineRun(env, id, nowSec, status) {
+  try {
+    await env.DB.prepare(
+      `UPDATE routines SET last_run_at = ?, last_status = ? WHERE id = ?`
+    ).bind(Number(nowSec), String(status || ""), Number(id)).run();
+  } catch (e) {
+    console.error("DB markRoutineRun error:", e);
+  }
+}

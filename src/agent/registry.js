@@ -4,7 +4,7 @@ const READ_ONLY_TOOLS = new Set([
   'listGitHubIssues', 'getPRDiff', 'getPRComments', 'getFileContent', 'getRepoOverview', 'delegateSubagents', 'listDirectoryContents', 'searchInFiles',
   'checkWorkflowStatus', 'webSearch', 'webFetch', 'imageSearch', 'songSearch', 'youtubeSearch', 'freeMusicSearch', 'youtubeMp3', 'inspectTelegramUser',
   'getTaskPlan', 'recall', 'recallAll', 'searchMemory',
-  'getReminders', 'getTrelloBoard', 'getTrelloLists', 'listMcpServers',
+  'getReminders', 'getTrelloBoard', 'getTrelloLists', 'listMcpServers', 'listRoutines',
 ]);
 
 const ALL_TOOLS_MAP = new Map();
