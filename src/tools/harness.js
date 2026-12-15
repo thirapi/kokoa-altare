@@ -8,6 +8,7 @@ const WRITE_TOOLS = new Set([
   'addLabels', 'assignUser', 'remember', 'forget', 'createTaskPlan',
   'updateTaskStatus', 'clearTaskPlan', 'setReminder', 'deleteReminder',
   'createRoutine', 'toggleRoutine', 'deleteRoutine',
+  'browserNavigate', 'browserClick', 'browserType', 'browserScroll', 'browserPressKey',
   'triggerDeveloperWorkflow', 'runCommand', 'executeCommand',
   'sendPhoto', 'sendAudio', 'sendLegalFile'
 ]);

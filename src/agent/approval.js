@@ -17,6 +17,11 @@ export const HIGH_RISK_TOOLS = new Set([
   'mergePullRequest',
   'installMcpServer',
   'removeMcpServer',
+  'browserNavigate',
+  'browserClick',
+  'browserType',
+  'browserScroll',
+  'browserPressKey',
 ]);
 
 // runCommand di workspace Spaces: bebas, KECUALI perintah yang menyentuh dunia luar.

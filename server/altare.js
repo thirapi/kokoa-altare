@@ -10,6 +10,7 @@ import worker from "../src/index.js";
 import { openDatabase, createD1, createKV } from "./sqlite-bindings.js";
 import { startTelegramPolling } from "./telegram-polling.js";
 import { createMcpManager, setActiveMcpManager } from "../src/mcp/manager.js";
+import { getBrowserBridge } from "../src/browser/bridge.js";
 import { reloadPolicy } from "../src/agent/policy.js";
 import { reloadExternalSkills } from "../src/agent/skills.js";
 
@@ -133,9 +134,30 @@ export function createAltareHost({
       // URL publik (bukan 127.0.0.1) supaya kode yang memakai new URL(request.url).origin benar.
       const request = new Request(new URL(req.url, publicOrigin), { method: req.method, headers, body });
       const response = await app.fetch(request, env, ctx);
-      const out = Buffer.from(await response.arrayBuffer());
       const outHeaders = {};
       response.headers.forEach((v, k) => { outHeaders[k] = v; });
+      const isSse = String(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream");
+      if (isSse && response.body) {
+        res.writeHead(response.status, outHeaders);
+        res.flushHeaders?.();
+        const reader = response.body.getReader();
+        const abortReader = () => { reader.cancel().catch(() => {}); };
+        req.on("close", abortReader);
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!res.writableEnded && value?.length) {
+              res.write(Buffer.from(value));
+            }
+          }
+        } finally {
+          req.off?.("close", abortReader);
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+      const out = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, outHeaders);
       res.end(out);
     } catch (e) {
@@ -164,6 +186,7 @@ export function createAltareHost({
 
   async function drain(timeoutMs = 60000) {
     draining = true;
+    getBrowserBridge().closeAll();
     if (poller) {
       await poller.stop().catch((e) => log.error("[altare] poller stop error:", e?.message || e));
     }

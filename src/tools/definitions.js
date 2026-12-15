@@ -871,6 +871,101 @@ export const githubTools = [
         },
       },
       {
+        name: "browserStatus",
+        description: "Cek apakah Extension Browser Chrome/Brave milik user sedang terhubung dan aktif.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "browserListTabs",
+        description: "Melihat daftar tab yang terbuka di browser Chrome/Brave user beserta id, title, url, dan tab aktif.",
+        parameters: {
+          type: "OBJECT",
+          properties: {},
+          required: [],
+        },
+      },
+      {
+        name: "browserReadPage",
+        description: "Membaca struktur elemen interaktif bernomor ([e1]..[eN]), teks halaman, dan mendeteksi ada/tidaknya CAPTCHA di tab browser Chrome/Brave.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target (default: tab aktif saat ini)." },
+          },
+          required: [],
+        },
+      },
+      {
+        name: "browserNavigate",
+        description: "Membuka URL http/https di tab browser Chrome/Brave user (bisa di tab baru atau tab aktif).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            url: { type: "STRING", description: "URL http:// atau https:// tujuan." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
+            newTab: { type: "BOOLEAN", description: "Set true untuk membuka di tab baru." },
+          },
+          required: ["url"],
+        },
+      },
+      {
+        name: "browserClick",
+        description: "Menggerakkan kursor animasi Cocoa dan mengklik elemen [eN] pada halaman browser Chrome/Brave.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            ref: { type: "STRING", description: "Referensi elemen dari browserReadPage (mis. 'e3')." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
+            description: { type: "STRING", description: "Opsional: label singkat elemen yang diklik untuk badge kursor." },
+          },
+          required: ["ref"],
+        },
+      },
+      {
+        name: "browserType",
+        description: "Menggerakkan kursor animasi ke input/textarea [eN] dan mengetikkan teks ke dalamnya.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            ref: { type: "STRING", description: "Referensi elemen input dari browserReadPage (mis. 'e2')." },
+            text: { type: "STRING", description: "Teks yang akan diketikkan." },
+            clear: { type: "BOOLEAN", description: "Hapus isi lama sebelum mengetik (default true)." },
+            pressEnter: { type: "BOOLEAN", description: "Tekan Enter setelah selesai mengetik." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
+          },
+          required: ["ref", "text"],
+        },
+      },
+      {
+        name: "browserScroll",
+        description: "Menggulir halaman browser Chrome/Brave ke atas, bawah, paling atas, atau paling bawah.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            direction: { type: "STRING", description: "Arah scroll: 'down', 'up', 'top', atau 'bottom'." },
+            amount: { type: "NUMBER", description: "Opsional: jarak piksel scroll (default 500)." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
+          },
+          required: ["direction"],
+        },
+      },
+      {
+        name: "browserPressKey",
+        description: "Menekan tombol keyboard tertentu di halaman browser aktif (mis. 'Enter', 'Escape', 'Tab').",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            key: { type: "STRING", description: "Nama tombol keyboard (Enter, Escape, Tab, ArrowDown, dll)." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
+          },
+          required: ["key"],
+        },
+      },
+      {
         name: "createRoutine",
         description: "Membuat tugas proaktif terjadwal (routine) yang menjalankan agent + tool (MCP SiAdin/Kulino, Trello, webSearch, dll.) secara otomatis sesuai jadwal WIB dan mengirim hasilnya ke Telegram.",
         parameters: {

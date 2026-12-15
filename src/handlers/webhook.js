@@ -562,6 +562,101 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
+    if (normalizedText === "/browser" || normalizedText.startsWith("/browser ")) {
+      ctx.waitUntil((async () => {
+        await markUpdateSeen(env, chatId, updateId);
+        const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+        try {
+          const {
+            getBrowserBridge,
+            issueBrowserPairToken,
+            revokeBrowserPairToken,
+            grantBrowserAutoSession,
+            revokeBrowserAutoSession,
+            hasBrowserAutoSession,
+          } = await import("../browser/bridge.js");
+          const { cancelActiveRun } = await import("../agent/active-runs.js");
+          const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+          const tokens = text.trim().split(/\s+/);
+          const sub = (tokens[1] || "").toLowerCase();
+
+          if (!sub || sub === "status") {
+            const st = bridge.getStatus(chatId);
+            const auto = await hasBrowserAutoSession(env, chatId);
+            const origin = String(env.WORKER_URL || "https://cocoa.insm.web.id").replace(/\/+$/, "");
+            const lines = [
+              `<b>Browser Companion (${escHtml(origin)})</b>`,
+              st.connected
+                ? `• Status: 🟢 <b>Terhubung</b> (${escHtml(st.browser)} v${escHtml(st.version)})`
+                : "• Status: 🔴 <b>Offline</b> (buka Chrome/Brave dengan Cocoa Extension aktif)",
+              `• Mode Approval: ${auto ? "⚡ Auto-approve sesi aktif" : "🛡️ Wajib konfirmasi tombol tiap aksi"}`,
+              "",
+              "Perintah:",
+              "• <code>/browser pair</code> — buat pairing token baru",
+              "• <code>/browser auto [menit]</code> — izinkan aksi browser tanpa tombol tiap klik (maks 60 menit)",
+              "• <code>/browser lock</code> — kembali minta izin tiap aksi",
+              "• <code>/browser stop</code> — hentikan aksi browser aktif",
+              "• <code>/browser revoke</code> — putus & hapus token extension",
+            ];
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, lines.join("\n"));
+            return;
+          }
+
+          if (sub === "pair") {
+            const { token } = await issueBrowserPairToken(env, chatId);
+            const origin = String(env.WORKER_URL || "https://cocoa.insm.web.id").replace(/\/+$/, "");
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              `<b>Pairing Token Browser Companion</b>\n\n1. Muat folder <code>extension/</code> di <code>brave://extensions</code> atau <code>chrome://extensions</code> (Developer Mode → Load unpacked).\n2. Isi Server URL: <code>${escHtml(origin)}</code>\n3. Tempel Pairing Token ini di popup extension (ketuk untuk salin):\n<pre>${escHtml(token)}</pre>\n<i>Token bersifat rahasia — jangan bagikan ke siapa pun. Kapan pun bisa dicabut lewat /browser revoke.</i>`,
+            );
+            return;
+          }
+
+          if (sub === "auto") {
+            const mins = Number(tokens[2]) || 10;
+            const res = await grantBrowserAutoSession(env, chatId, mins);
+            await sendTelegramMessage(
+              env.TELEGRAM_BOT_TOKEN,
+              chatId,
+              `⚡ Mode auto-approve browser aktif selama <b>${res.minutes} menit</b>. (Catatan: jika halaman mengandung pola prompt injection, izin tombol tetap diminta. Ketik <code>/browser lock</code> untuk kunci kembali kapan saja.)`,
+            );
+            return;
+          }
+
+          if (sub === "lock") {
+            await revokeBrowserAutoSession(env, chatId);
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🛡️ Mode ketat aktif: setiap aksi tulis browser wajib konfirmasi tombol Telegram.");
+            return;
+          }
+
+          if (sub === "stop") {
+            bridge.abortSession(chatId, "telegram_stop");
+            await revokeBrowserAutoSession(env, chatId);
+            cancelActiveRun(chatId);
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🛑 Aksi browser dihentikan.");
+            return;
+          }
+
+          if (sub === "revoke") {
+            await revokeBrowserPairToken(env, chatId, bridge);
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🗑️ Pairing token browser dicabut dan koneksi diputus.");
+            return;
+          }
+
+          await sendTelegramMessage(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "perintah /browser:\n• <code>/browser</code> — cek status\n• <code>/browser pair</code> — buat pairing token\n• <code>/browser auto [menit]</code> — izinkan sesi otomatis\n• <code>/browser lock</code> — wajib izin tiap aksi\n• <code>/browser stop</code> — hentikan aksi\n• <code>/browser revoke</code> — cabut token",
+          );
+        } catch (err) {
+          console.error("Browser command error:", err);
+          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `gagal memproses /browser: ${escHtml(err?.message || err)}`);
+        }
+      })());
+      return new Response("OK", { status: 200 });
+    }
+
     if (normalizedText === "/policy" || normalizedText === "/policy reload") {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);

@@ -9,6 +9,7 @@ export const UNTRUSTED_TOOLS = new Set([
   "webFetch", "webSearch", "imageSearch", "songSearch", "youtubeSearch", "freeMusicSearch", "youtubeMp3",
   "getPRDiff", "getPRComments", "listGitHubIssues", "getFileContent", "readLocalFile", "grepLocalFiles", "searchInFiles",
   "inspectTelegramUser", "getTrelloBoard", "delegateSubagents",
+  "browserReadPage", "browserListTabs",
 ]);
 
 // Sumber yang SELALU menaint (internet terbuka).
@@ -20,6 +21,7 @@ export const EXTERNAL_WRITE_TOOLS = new Set([
   "mergePullRequest", "updateIssueState", "updatePRState", "addLabels", "assignUser", "createBranch",
   "triggerDeveloperWorkflow", "runCommand", "executeCommand", "cloneRepo",
   "installMcpServer", "removeMcpServer",
+  "browserNavigate", "browserClick", "browserType", "browserScroll", "browserPressKey",
 ]);
 
 const INJECTION_PATTERNS = [

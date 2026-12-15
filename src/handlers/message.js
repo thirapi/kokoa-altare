@@ -10,6 +10,7 @@ import {
   deleteTelegramMessage,
 } from "../services/telegram.js";
 import { registerActiveRun, RunCancelledError } from "../agent/active-runs.js";
+import { hasBrowserAutoSession } from "../browser/bridge.js";
 import { executeTool, dispatchRepo } from "../tools/executor.js";
 import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/harness.js";
 import { runSubagentSwarm } from "../agent/subagents.js";
@@ -511,7 +512,10 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               : true;
             if (requiresApproval) {
               const getGrant = options.getGrant || (async () => false);
-              if (!(await getGrant(tKey).catch(() => false))) {
+              const autoBrowserGranted = name.startsWith("browser")
+                && !taintRequiresApproval
+                && await hasBrowserAutoSession(env, chatId).catch(() => false);
+              if (!autoBrowserGranted && !(await getGrant(tKey).catch(() => false))) {
                 const approvalId = (typeof crypto !== 'undefined' && crypto.randomUUID)
                   ? crypto.randomUUID()
                   : `${Date.now()}-${Math.random().toString(36).slice(2)}`;

@@ -10,6 +10,7 @@ import { planModeBanner } from "../agent/mode.js";
 import { getSessionSummary } from "../agent/session-compact.js";
 import { getMcpToolDeclarations } from "../agent/registry.js";
 import { getActiveMcpManager } from "../mcp/manager.js";
+import { getBrowserBridge } from "../browser/bridge.js";
 import { getRecentMemories } from "../db/index.js";
 
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
@@ -77,6 +78,17 @@ const TRELLO_TOOLS = [
 
 const TRELLO_KEYWORDS = ['trello', 'kanban', 'backlog', 'sprint', 'board tugas', 'kartu trello', 'tiket'];
 
+const BROWSER_TOOLS = [
+  'browserStatus', 'browserListTabs', 'browserReadPage',
+  'browserNavigate', 'browserClick', 'browserType', 'browserScroll', 'browserPressKey',
+];
+
+const BROWSER_KEYWORDS = [
+  'browser', 'chrome', 'brave', 'extension', 'ekstensi', 'tab',
+  'klik', 'click', 'ketik', 'kursor', 'halaman', 'form',
+  'buka situs', 'buka web', 'scroll',
+];
+
 const GITHUB_TOOLS = [
   'listGitHubIssues', 'getPRDiff', 'getPRComments', 'createGitHubIssue', 'getFileContent',
   'getRepoOverview',
@@ -96,6 +108,7 @@ const GROQ_DROPPED_TOOLS = new Set([
   'updateIssueState', 'updatePRState', 'deleteFile', 'delegateSubagents',
   'installMcpServer', 'removeMcpServer',
   'createRoutine', 'toggleRoutine', 'deleteRoutine',
+  'browserNavigate', 'browserClick', 'browserType', 'browserScroll', 'browserPressKey',
 ]);
 
 const GITHUB_KEYWORDS = ['github', 'issue', 'pr', 'pull request', 'repo',
@@ -117,6 +130,13 @@ export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [
   const scope = detectScope(lower, historyTexts);
   const needsGithub = GITHUB_KEYWORDS.some(kw => lower.includes(kw)) || scope !== 'general';
   const needsTrello = TRELLO_KEYWORDS.some(kw => lower.includes(kw));
+  let bridgeConnected = false;
+  if (options.browserConnected !== undefined) {
+    bridgeConnected = Boolean(options.browserConnected);
+  } else if (options.chatId) {
+    try { bridgeConnected = Boolean(getBrowserBridge()?.getStatus(options.chatId)?.connected); } catch (_) {}
+  }
+  const needsBrowser = BROWSER_KEYWORDS.some(kw => lower.includes(kw)) || bridgeConnected;
   // Tool media (~1300 token) hanya dikirim bila relevan — tugas repo murni
   // tidak butuh kirim foto/audio. Scope umum selalu dapat (kasus lagu/gambar);
   // scope lanjutan hanya bila riwayat menyebut media; scope repo hanya bila
@@ -132,6 +152,7 @@ export function selectTools(text, historyTextsOrFlag = [], maybeHistoryTexts = [
     if (ESSENTIAL_TOOLS.includes(name)) return true;
     if (needsGithub && GITHUB_TOOLS.includes(name)) return true;
     if (needsTrello && TRELLO_TOOLS.includes(name)) return true;
+    if (needsBrowser && BROWSER_TOOLS.includes(name)) return true;
     if (needsMedia && MEDIA_TOOLS.includes(name)) return true;
     return false;
   });
@@ -176,6 +197,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch`, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer`. DILARANG meminta atau menyimpan password/kredensial login user ke memory (`remember`) — gunakan OAuth browser atau placeholder env `${ENV_VAR}`.",
     "- EKSEKUSI TUNTAS DALAM 1 GILIRAN: JANGAN pernah berhenti dengan kalimat janji seperti 'coba aku cek dulu', 'tunggu ya', atau 'aku lihat isi kelasnya' tanpa memanggil tool-nya di respons yang sama. Jika masih butuh tool lanjutan, LANGSUNG panggil sekarang sampai tuntas.",
     "- Tugas proaktif terjadwal / morning briefing / monitor berkala (mis. cek jadwal tiap pagi, pantau presensi online tiap 20 menit, cek deadline Kulino) -> pakai `createRoutine` / `listRoutines` / `toggleRoutine` / `deleteRoutine` (pakai `silentIfOk: true` untuk monitor berkala agar tidak spam saat kosong).",
+    "- Kontrol browser Chrome/Brave user (buka tab, klik tombol, isi form dengan kursor animasi) -> cek `browserStatus` / `browserListTabs` / `browserReadPage` dulu untuk melihat elemen `[e1]`..`[eN]`, lalu gunakan `browserNavigate` / `browserClick` / `browserType` / `browserScroll` / `browserPressKey`. JANGAN pernah coba bypass CAPTCHA/2FA — berhenti dan minta user menyelesaikannya di browser.",
   ];
   if (isGeneralScope) return common.join("\n");
   return [
@@ -208,6 +230,14 @@ export function buildMcpStatusBlock(env) {
     ? "\n(Jika butuh konteks seperti kode kelas/profil user untuk menyaring data panjang, panggil tool profil/KRS terkait sekaligus sebelum bertanya ke user.)"
     : "";
   return `[Status Server MCP LIVE saat ini — sumber kebenaran, abaikan status lama di history:]\n${lines.join("\n")}${hint}`;
+}
+
+export function buildBrowserStatusBlock(env, chatId) {
+  if (!chatId) return null;
+  const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+  const st = bridge?.getStatus?.(chatId);
+  if (!st?.connected) return null;
+  return `[Status Browser Companion LIVE: ${st.browser || "Chrome/Brave"} TERHUBUNG — gunakan browserReadPage untuk membaca elemen [e1]..[eN], lalu browserClick/browserType/browserNavigate/browserScroll. Jika captchaDetected=true, BERHENTI dan minta user selesaikan CAPTCHA langsung di browser.]`;
 }
 
 export async function buildSystemMessage(env, chatId, scope = 'continue', skillsBlock = '') {
@@ -361,6 +391,7 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     sessionSummaryBlock,
     skillsBlock || null,
     buildMcpStatusBlock(env),
+    buildBrowserStatusBlock(env, chatId),
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
     buildToolRoutingGuide(isGeneralScope),

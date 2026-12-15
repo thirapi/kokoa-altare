@@ -36,6 +36,7 @@ import { normalizeRoutineInput } from "../agent/routines.js";
 import { withCoAuthor, coAuthorTrailer, ownerIdentity, withPrFooter } from "../utils/attribution.js";
 import { getActiveMcpManager } from "../mcp/manager.js";
 import { beginMcpOAuthPrompt } from "../mcp/oauth.js";
+import { getBrowserBridge } from "../browser/bridge.js";
 
 // Merge hanya bila PR bisa di-merge dan CI tidak gagal/masih berjalan.
 // Dilempar sebagai error -> user diberi tahu alasannya (lihat grantedToolFailure).
@@ -655,6 +656,68 @@ export async function executeTool(name, args, env, chatId) {
       if (!mgr) return { error: "MCP manager belum diinisialisasi di host ini." };
       const res = await mgr.removeServer(args.name);
       return { removed: res.removed, server: res.name, remaining_tools: mgr.getToolCount() };
+    }
+    case "browserStatus": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return bridge.getStatus(chatId);
+    }
+    case "browserListTabs": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "list_tabs", {});
+    }
+    case "browserReadPage": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "read_page", {
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+      });
+    }
+    case "browserNavigate": {
+      let parsed;
+      try { parsed = new URL(String(args.url || "")); } catch (_) {
+        throw new Error(`URL tidak valid: ${args.url}`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`Protokol URL diblokir (${parsed.protocol}) — hanya http:// dan https:// yang diizinkan.`);
+      }
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "navigate", {
+        url: parsed.href,
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+        ...(args.newTab !== undefined ? { newTab: Boolean(args.newTab) } : {}),
+      });
+    }
+    case "browserClick": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "click", {
+        ref: String(args.ref || ""),
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+        ...(args.description ? { description: String(args.description) } : {}),
+      });
+    }
+    case "browserType": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "type", {
+        ref: String(args.ref || ""),
+        text: String(args.text ?? ""),
+        clear: args.clear !== undefined ? Boolean(args.clear) : true,
+        pressEnter: Boolean(args.pressEnter),
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+      });
+    }
+    case "browserScroll": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "scroll", {
+        direction: String(args.direction || "down"),
+        ...(args.amount !== undefined ? { amount: Number(args.amount) } : {}),
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+      });
+    }
+    case "browserPressKey": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "press_key", {
+        key: String(args.key || "Enter"),
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+      });
     }
     default: {
       if (String(name).startsWith("mcp__")) {

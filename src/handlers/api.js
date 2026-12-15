@@ -75,6 +75,94 @@ export async function handleAPI(request, env, ctx) {
     }
   }
 
+  // Endpoint Browser Companion Extension (SSE + result + stop), memakai Bearer pairing token per chat.
+  if (path.startsWith("/api/browser/")) {
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Cocoa-Browser, X-Cocoa-Version",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    };
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    const { getBrowserBridge, verifyBrowserToken, revokeBrowserAutoSession } = await import("../browser/bridge.js");
+    const authHeader = String(request.headers.get("Authorization") || "");
+    const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+    const auth = await verifyBrowserToken(env, bearer);
+    if (!auth) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
+    const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+
+    if (path === "/api/browser/events" && request.method === "GET") {
+      const { stream } = bridge.openStream(auth.chatId, {
+        browser: request.headers.get("x-cocoa-browser") || "Chrome/Brave",
+        version: request.headers.get("x-cocoa-version") || "1.0",
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+          ...corsHeaders,
+        },
+      });
+    }
+
+    if (path === "/api/browser/result" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      if (!body || !body.id) {
+        return new Response(JSON.stringify({ error: "id wajib diisi" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      }
+      const matched = bridge.submitResult(auth.chatId, body);
+      return new Response(JSON.stringify({ ok: true, matched }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
+    if (path === "/api/browser/stop" && request.method === "POST") {
+      bridge.abortSession(auth.chatId, "browser_stop_button");
+      await revokeBrowserAutoSession(env, auth.chatId).catch(() => {});
+      const { cancelActiveRun } = await import("../agent/active-runs.js");
+      cancelActiveRun(auth.chatId);
+      if (env.TELEGRAM_BOT_TOKEN) {
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          auth.chatId,
+          "🛑 Aksi browser dihentikan dari tombol Stop di ekstensi Chrome/Brave.",
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
+    if (path === "/api/browser/ping" && request.method === "GET") {
+      bridge.touch(auth.chatId);
+      return new Response(JSON.stringify({ ok: true, status: bridge.getStatus(auth.chatId) }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: "Not found" }), {
+      status: 404,
+      headers: { "Content-Type": "application/json", ...corsHeaders },
+    });
+  }
+
   // Semua endpoint /api/* lain hanya untuk GHA runner & admin (fail-closed).
   if (!isAuthorizedRequest(request, env)) {
     return new Response("Unauthorized", { status: 401 });

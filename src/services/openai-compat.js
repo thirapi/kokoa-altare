@@ -22,7 +22,7 @@ export async function buildOpenAIPayload(model, contents, env, chatId, { tempera
   const systemMessage = await buildSystemMessage(env, chatId, scope, skillsBlock);
   const messages = convertContentsToMessages(contents);
   const userText = contents.filter((c) => c.role === "user").flatMap((c) => (c.parts || []).map((p) => p.text || "")).join(" ");
-  let tools = selectTools(userText, recentUserTexts(contents, 4), { dropNicheTools });
+  let tools = selectTools(userText, recentUserTexts(contents, 4), { dropNicheTools, chatId });
   // Mode umum: sembunyikan tool repo/file agar model tidak nyasar ke repo aktif
   if (scope === "general") tools = tools.filter((tool) => !isRepoTool(tool.function.name));
   const { kept } = fitMessagesForBudget(systemMessage, messages, tools, totalBudget);

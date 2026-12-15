@@ -7,7 +7,7 @@ import { detectScope, extractLatestUserText, isRepoTool, recentUserTexts } from 
 import { withNetworkRetry } from "../utils/net.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
-import { buildToolRoutingGuide, buildMcpStatusBlock } from "./groq.js";
+import { buildToolRoutingGuide, buildMcpStatusBlock, buildBrowserStatusBlock } from "./groq.js";
 import { getSessionSummary } from "../agent/session-compact.js";
 import { getMcpToolDeclarations } from "../agent/registry.js";
 
@@ -179,6 +179,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     sessionSummaryBlock,
     skillsBlock || null,
     buildMcpStatusBlock(env),
+    buildBrowserStatusBlock(env, chatId),
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
     buildToolRoutingGuide(isGeneralScope),
