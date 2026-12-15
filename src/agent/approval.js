@@ -119,13 +119,32 @@ export function stripMediaForSnapshot(contents) {
   }));
 }
 
-export function approvalButtons(approvalId) {
-  return {
-    inline_keyboard: [[
-      { text: "✅ gas lanjut", callback_data: `approve:${approvalId}` },
-      { text: "❌ batalin", callback_data: `deny:${approvalId}` },
-    ]],
-  };
+export function isDangerousBrowserAction(toolName, args = {}) {
+  const name = String(toolName || "");
+  if (!name.startsWith("browser")) return false;
+  if (name === "browserClick") {
+    return /(hapus|delete|remove|bayar|pay|payment|checkout|transfer|beli|purchase|order|unsubscribe|logout|keluar|tutup akun|delete account)/i.test(String(args?.description || ""));
+  }
+  if (name === "browserNavigate") {
+    return /(checkout|payment|billing|transfer|bank|delete|remove|settings\/security)/i.test(String(args?.url || ""));
+  }
+  if (name === "browserType") {
+    return /(password|passwd|pin|cvv|otp)/i.test(`${args?.ref || ""} ${args?.description || ""}`);
+  }
+  return false;
+}
+
+export function approvalButtons(approvalId, toolName = "") {
+  const rows = [[
+    { text: "✅ gas lanjut", callback_data: `approve:${approvalId}` },
+    { text: "❌ batalin", callback_data: `deny:${approvalId}` },
+  ]];
+  if (String(toolName || "").startsWith("browser")) {
+    rows.push([
+      { text: "⚡ izinkan sesi ini (15 mnt)", callback_data: `approve_session:${approvalId}` },
+    ]);
+  }
+  return { inline_keyboard: rows };
 }
 
 const escapeHtml = (s) => String(s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));

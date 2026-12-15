@@ -89,6 +89,34 @@
           opacity: 0;
         }
         .ripple.active { animation: cocoaRipple 460ms ease-out forwards; }
+        .approval-card {
+          position: fixed; z-index: 2147483647; width: 292px;
+          padding: 11px 13px; border-radius: 12px;
+          background: rgba(15, 23, 42, 0.96); color: #f8fafc;
+          border: 1px solid rgba(251, 146, 60, 0.78);
+          box-shadow: 0 14px 32px rgba(0, 0, 0, 0.48);
+          font: 12.5px/1.4 system-ui, -apple-system, sans-serif;
+          pointer-events: auto; backdrop-filter: blur(10px);
+          display: none;
+        }
+        .approval-card.open { display: block; }
+        .approval-title { font-weight: 700; color: #fdba74; margin-bottom: 4px; font-size: 12px; }
+        .approval-summary {
+          color: #e2e8f0; margin-bottom: 9px; word-break: break-word;
+          font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px;
+          max-height: 76px; overflow: hidden;
+        }
+        .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .ap-btn {
+          border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer;
+          font: 600 11.5px/1.2 system-ui, sans-serif; color: #fff;
+        }
+        .ap-allow { background: #16a34a; flex: 1; }
+        .ap-allow:hover { background: #15803d; }
+        .ap-deny { background: #dc2626; flex: 1; }
+        .ap-deny:hover { background: #b91c1c; }
+        .ap-session { background: #ea580c; width: 100%; }
+        .ap-session:hover { background: #c2410c; }
       </style>
       <div class="frame"></div>
       <div class="highlight-box"></div>
@@ -104,6 +132,15 @@
         <span class="status-text">Cocoa siap...</span>
         <button class="stop-btn" type="button">🛑 Stop</button>
       </div>
+      <div class="approval-card">
+        <div class="approval-title">🐾 Cocoa minta izin</div>
+        <div class="approval-summary"></div>
+        <div class="approval-actions">
+          <button class="ap-btn ap-allow" data-decision="approve" type="button">✅ Izinkan</button>
+          <button class="ap-btn ap-deny" data-decision="deny" type="button">❌ Tolak</button>
+          <button class="ap-btn ap-session" data-decision="approve_session" type="button">⚡ Sesi ini (15 mnt)</button>
+        </div>
+      </div>
     `;
 
     const stopBtn = shadow.querySelector(".stop-btn");
@@ -114,6 +151,26 @@
       chrome.runtime.sendMessage({ type: "STOP_FROM_PAGE" }).catch(() => {});
     });
 
+    const approvalCard = shadow.querySelector(".approval-card");
+    const approvalSummary = shadow.querySelector(".approval-summary");
+    for (const btn of shadow.querySelectorAll(".ap-btn")) {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const approvalId = approvalCard.dataset.approvalId;
+        const decision = btn.dataset.decision;
+        if (!approvalId || !decision) return;
+        approvalCard.classList.remove("open");
+        approvalCard.dataset.approvalId = "";
+        if (decision === "deny") {
+          removeOverlay();
+        } else {
+          showStatus(decision === "approve_session" ? "Auto-sesi aktif, melanjutkan..." : "Diizinkan, melanjutkan...", 8000);
+        }
+        chrome.runtime.sendMessage({ type: "BROWSER_APPROVAL_DECISION", approvalId, decision }).catch(() => {});
+      });
+    }
+
     (document.documentElement || document.body).appendChild(host);
     overlayState = {
       host,
@@ -122,6 +179,8 @@
       cursor: shadow.querySelector(".cursor"),
       highlight: shadow.querySelector(".highlight-box"),
       ripple: shadow.querySelector(".ripple"),
+      approvalCard,
+      approvalSummary,
     };
     return overlayState;
   }
@@ -275,6 +334,51 @@
       return { aborted: true };
     }
 
+    if (action === "clear_approval") {
+      if (overlayState?.approvalCard) {
+        const curId = overlayState.approvalCard.dataset.approvalId;
+        if (!params.approvalId || !curId || curId === String(params.approvalId)) {
+          overlayState.approvalCard.classList.remove("open");
+          overlayState.approvalCard.dataset.approvalId = "";
+        }
+      }
+      return { cleared: true };
+    }
+
+    if (action === "show_approval") {
+      const ov = ensureOverlay();
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      ov.statusText.textContent = "Menunggu izin kamu...";
+      ov.approvalCard.dataset.approvalId = String(params.approvalId || "");
+      ov.approvalSummary.textContent = String(params.summary || params.tool || "Aksi browser");
+
+      let cardLeft = Math.max(12, window.innerWidth - 310);
+      let cardTop = 58;
+      if (params.args?.ref) {
+        try {
+          const el = getElByRef(params.args.ref);
+          const { rect } = await glideCursorTo(el, "Menunggu izin kamu...");
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+          }
+          cardLeft = Math.min(Math.max(12, Math.round(rect.left)), Math.max(12, window.innerWidth - 310));
+          const belowTop = Math.round(rect.bottom + 12);
+          cardTop = belowTop + 165 < window.innerHeight
+            ? Math.max(56, belowTop)
+            : Math.max(56, Math.round(rect.top - 165));
+        } catch (_) {}
+      }
+      ov.approvalCard.style.left = `${cardLeft}px`;
+      ov.approvalCard.style.top = `${cardTop}px`;
+      ov.approvalCard.style.right = "auto";
+      ov.approvalCard.classList.add("open");
+      return { shown: true };
+    }
+
     if (action === "read_page") {
       showStatus(params.statusText || "Membaca elemen halaman...", 6000);
       return takeSnapshot();
@@ -301,20 +405,48 @@
       await glideCursorTo(el, `Mengetik ke ${params.ref}...`);
       el.focus?.();
       if (el.isContentEditable) {
-        el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
-        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          if (params.clear !== false) {
+            document.execCommand("selectAll", false, null);
+            document.execCommand("delete", false, null);
+          } else {
+            range.collapse(false);
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          }
+          const inserted = document.execCommand("insertText", false, text);
+          if (!inserted && !(el.innerText || "").includes(text)) {
+            el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
+            el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+          }
+        } catch (_) {
+          el.textContent = params.clear === false ? `${el.textContent}${text}` : text;
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+        }
       } else {
         const nextVal = params.clear === false ? `${el.value || ""}${text}` : text;
         setNativeInputValue(el, nextVal);
       }
       if (params.pressEnter) {
-        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-        el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-        el.form?.requestSubmit?.();
+        const enterInit = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+        el.dispatchEvent(new KeyboardEvent("keydown", enterInit));
+        el.dispatchEvent(new KeyboardEvent("keypress", enterInit));
+        el.dispatchEvent(new KeyboardEvent("keyup", enterInit));
+        if (!el.isContentEditable) {
+          el.form?.requestSubmit?.();
+        }
       }
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 450));
+      const inputAfter = el.isContentEditable
+        ? (el.innerText || "").replace(/\s+/g, " ").trim()
+        : (el.type === "password" ? (el.value ? "***" : "") : String(el.value || ""));
       showStatus("Ketik selesai", 4000);
-      return { typed: params.ref, length: text.length, ...takeSnapshot() };
+      return { typed: params.ref, length: text.length, inputAfter, ...takeSnapshot() };
     }
 
     if (action === "scroll") {

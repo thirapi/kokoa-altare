@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createAltareHost } from "../server/altare.js";
+import { openDatabase, createD1, createKV } from "../server/sqlite-bindings.js";
 import {
   createBrowserBridge,
   issueBrowserPairToken,
@@ -12,10 +15,19 @@ import {
 import { handleAPI } from "../src/handlers/api.js";
 import { executeTool } from "../src/tools/executor.js";
 import { isReadOnlyTool } from "../src/agent/registry.js";
-import { needsApproval } from "../src/agent/approval.js";
+import {
+  needsApproval,
+  isDangerousBrowserAction,
+  approvalButtons,
+  saveApproval,
+  ApprovalPending,
+} from "../src/agent/approval.js";
+import { resumeApprovalDecision } from "../src/agent/approval-resume.js";
 import { wrapUntrusted, EXTERNAL_WRITE_TOOLS } from "../src/agent/injection.js";
 import { selectTools, buildBrowserStatusBlock } from "../src/services/groq.js";
 import { fakeKV, req } from "./helpers.js";
+
+const SCHEMA_SQL = readFileSync(join(process.cwd(), "src/db/schema.sql"), "utf8");
 
 const cleanups = [];
 afterEach(() => {
@@ -186,5 +198,71 @@ describe("Browser Bridge & Pairing Token", () => {
 
     bridge.closeAll();
     await stream.cancel().catch(() => {});
+  });
+
+  it("approvalButtons menambah tombol sesi hanya untuk browser, & isDangerousBrowserAction mendeteksi aksi kritis", () => {
+    expect(approvalButtons("ap-1").inline_keyboard).toHaveLength(1);
+    const brBtns = approvalButtons("ap-2", "browserClick").inline_keyboard;
+    expect(brBtns).toHaveLength(2);
+    expect(brBtns[1][0].callback_data).toBe("approve_session:ap-2");
+
+    expect(isDangerousBrowserAction("browserClick", { description: "tombol Cari kontak" })).toBe(false);
+    expect(isDangerousBrowserAction("browserClick", { description: "tombol Hapus akun permanen" })).toBe(true);
+    expect(isDangerousBrowserAction("browserNavigate", { url: "https://web.whatsapp.com" })).toBe(false);
+    expect(isDangerousBrowserAction("browserNavigate", { url: "https://shop.ex/checkout/pay" })).toBe(true);
+    expect(isDangerousBrowserAction("browserType", { ref: "e1", text: "calina" })).toBe(false);
+    expect(isDangerousBrowserAction("browserType", { ref: "e2", description: "input password akun", text: "x" })).toBe(true);
+  });
+
+  it("resumeApprovalDecision menangani ApprovalPending berantai tanpa error palsu & approve_session mengaktifkan auto-sesi", async () => {
+    const rawDb = openDatabase(":memory:");
+    rawDb.exec(SCHEMA_SQL);
+    const kv = createKV(rawDb);
+    const bridge = createBrowserBridge();
+    const env = {
+      DB: createD1(rawDb),
+      CHAT_HISTORY: kv,
+      BROWSER_BRIDGE: bridge,
+    };
+
+    const snap = {
+      chatId: "99",
+      contents: [{ role: "user", parts: [{ text: "buka wa" }] }],
+      historyLen: 1,
+      pending: { tool: "browserClick", args: { ref: "e13" }, key: "browserClick:k1" },
+    };
+    await saveApproval(env, "ap-chain", { status: "pending", snapshot: snap });
+
+    const r1 = await resumeApprovalDecision({
+      env,
+      chatId: "99",
+      approvalId: "ap-chain",
+      decision: "approve_session",
+      source: "browser",
+      buildProvidersImpl: async () => [],
+      runLoopImpl: async () => {
+        throw new ApprovalPending("ap-next");
+      },
+    });
+    expect(r1).toEqual({ status: "pending_next", approvalId: "ap-next" });
+    expect(await hasBrowserAutoSession(env, "99")).toBe(true);
+
+    // Uji endpoint POST /api/browser/approval (401 tanpa token, 200 dengan token valid)
+    const unauth = await handleAPI(new Request("https://cocoa.insm.web.id/api/browser/approval", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approvalId: "ap-x", decision: "approve" }),
+    }), env, {});
+    expect(unauth.status).toBe(401);
+
+    const { token } = await issueBrowserPairToken(env, "99");
+    await saveApproval(env, "ap-done", { status: "pending", snapshot: snap });
+    const authed = await handleAPI(new Request("https://cocoa.insm.web.id/api/browser/approval", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ approvalId: "ap-done", decision: "deny" }),
+    }), env, {});
+    expect(authed.status).toBe(200);
+    expect(await authed.json()).toEqual({ ok: true });
   });
 });

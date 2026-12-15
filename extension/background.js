@@ -126,6 +126,31 @@ async function clearAllOverlays() {
   }
 }
 
+async function clearApprovalOverlays(approvalId = "") {
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (!tab.id || !/^https?:/i.test(tab.url || "")) continue;
+    chrome.tabs.sendMessage(tab.id, {
+      type: "COCOA_CMD",
+      action: "clear_approval",
+      params: { approvalId },
+    }).catch(() => {});
+  }
+}
+
+async function showApprovalOnTab(payload) {
+  try {
+    const tab = await resolveTargetTab(payload?.args?.tabId);
+    if (!tab?.id || !/^https?:/i.test(tab.url || "")) return;
+    await ensureContentScript(tab.id);
+    await chrome.tabs.sendMessage(tab.id, {
+      type: "COCOA_CMD",
+      action: "show_approval",
+      params: payload || {},
+    });
+  } catch (_) {}
+}
+
 async function executeCommand(action, params = {}, cfg) {
   if (action === "abort") {
     await clearAllOverlays();
@@ -284,6 +309,10 @@ async function connectStream() {
               const parsed = JSON.parse(rawData);
               if (eventName === "command") {
                 handleIncomingCommand(parsed, cfg);
+              } else if (eventName === "approval_request") {
+                showApprovalOnTab(parsed);
+              } else if (eventName === "approval_clear") {
+                clearApprovalOverlays(parsed?.approvalId || "");
               } else if (eventName === "abort") {
                 clearAllOverlays();
               }
@@ -341,6 +370,20 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === "BROWSER_APPROVAL_DECISION") {
+    (async () => {
+      const cfg = await getConfig();
+      if (cfg.token && msg.approvalId && msg.decision) {
+        await postJson(`${cfg.serverUrl}/api/browser/approval`, cfg.token, {
+          approvalId: msg.approvalId,
+          decision: msg.decision,
+        }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
   if (msg?.type === "STOP_FROM_PAGE" || msg?.type === "POPUP_STOP") {
     (async () => {
       const cfg = await getConfig();

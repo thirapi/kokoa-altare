@@ -149,6 +149,35 @@ export async function handleAPI(request, env, ctx) {
       });
     }
 
+    if (path === "/api/browser/approval" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const approvalId = String(body?.approvalId || "").trim();
+      const decision = String(body?.decision || "").trim();
+      if (!approvalId || !["approve", "approve_session", "deny"].includes(decision)) {
+        return new Response(JSON.stringify({ error: "approvalId & decision wajib valid" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json", ...corsHeaders },
+        });
+      }
+      const { resumeApprovalDecision } = await import("../agent/approval-resume.js");
+      const job = resumeApprovalDecision({
+        env,
+        chatId: auth.chatId,
+        approvalId,
+        decision,
+        source: "browser",
+      });
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(job);
+      } else {
+        await job;
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
     if (path === "/api/browser/ping" && request.method === "GET") {
       bridge.touch(auth.chatId);
       return new Response(JSON.stringify({ ok: true, status: bridge.getStatus(auth.chatId) }), {

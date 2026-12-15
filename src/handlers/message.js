@@ -10,7 +10,7 @@ import {
   deleteTelegramMessage,
 } from "../services/telegram.js";
 import { registerActiveRun, RunCancelledError } from "../agent/active-runs.js";
-import { hasBrowserAutoSession } from "../browser/bridge.js";
+import { hasBrowserAutoSession, getBrowserBridge } from "../browser/bridge.js";
 import { executeTool, dispatchRepo } from "../tools/executor.js";
 import { runHarnessToolCall, isWriteTool, modifiesRepoFiles } from "../tools/harness.js";
 import { runSubagentSwarm } from "../agent/subagents.js";
@@ -22,7 +22,7 @@ import { createTracer, summarizeArgs, traceStatus } from "../agent/trace.js";
 import { independentReview, findPRDiff } from "../agent/reviewer.js";
 import { wrapUntrusted, taintsSession, EXTERNAL_WRITE_TOOLS } from "../agent/injection.js";
 import {
-  needsApproval, toolCallKey, ApprovalPending, prDiffReviewedBefore,
+  needsApproval, isDangerousBrowserAction, toolCallKey, ApprovalPending, prDiffReviewedBefore,
   saveApproval, stripMediaForSnapshot, approvalButtons, approvalPromptText,
 } from "../agent/approval.js";
 import {
@@ -514,6 +514,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
               const getGrant = options.getGrant || (async () => false);
               const autoBrowserGranted = name.startsWith("browser")
                 && !taintRequiresApproval
+                && !isDangerousBrowserAction(name, args || {})
                 && await hasBrowserAutoSession(env, chatId).catch(() => false);
               if (!autoBrowserGranted && !(await getGrant(tKey).catch(() => false))) {
                 const approvalId = (typeof crypto !== 'undefined' && crypto.randomUUID)
@@ -529,15 +530,28 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                   elapsedMs: Date.now() - (startTime || Date.now()),
                   pending: { tool: name, args: args || {}, key: tKey },
                 };
-                const saveSnapshot = options.saveSnapshot || (async (id, snap) => {
-                  await saveApproval(env, id, { status: 'pending', snapshot: snap });
+                const saveSnapshot = options.saveSnapshot || (async (id, snap, tgMsgId = null) => {
+                  await saveApproval(env, id, { status: 'pending', snapshot: snap, telegramMessageId: tgMsgId });
                 });
                 await saveSnapshot(approvalId, snapshot);
                 const notify = options.notifyApproval || (async ({ id, tool, toolArgs, reason }) => {
-                  await sendTelegramMessage(
+                  const sent = await sendTelegramMessage(
                     env.TELEGRAM_BOT_TOKEN, chatId,
-                    approvalPromptText(tool, toolArgs, reason), approvalButtons(id)
+                    approvalPromptText(tool, toolArgs, reason), approvalButtons(id, tool)
                   );
+                  const tgMsgId = sent?.[0]?.message_id || null;
+                  if (tgMsgId && !options.saveSnapshot) {
+                    await saveApproval(env, id, { status: 'pending', snapshot, telegramMessageId: tgMsgId }).catch(() => {});
+                  }
+                  if (String(tool || "").startsWith("browser")) {
+                    const summary = `${tool}${toolArgs?.description ? `: ${toolArgs.description}` : toolArgs?.url ? `: ${toolArgs.url}` : toolArgs?.ref ? ` (${toolArgs.ref})` : ""}`;
+                    (env?.BROWSER_BRIDGE || getBrowserBridge())?.sendApprovalRequest?.(chatId, {
+                      approvalId: id,
+                      tool,
+                      args: toolArgs || {},
+                      summary,
+                    });
+                  }
                 });
                 const taintNote = taintRequiresApproval && !policyRequiresApproval
                   ? "\n\n⚠️ sebelumnya aku membaca konten dari luar (web/file) — konfirmasi dulu biar aman dari instruksi titipan."

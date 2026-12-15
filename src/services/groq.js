@@ -237,7 +237,7 @@ export function buildBrowserStatusBlock(env, chatId) {
   const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
   const st = bridge?.getStatus?.(chatId);
   if (!st?.connected) return null;
-  return `[Status Browser Companion LIVE: ${st.browser || "Chrome/Brave"} TERHUBUNG — gunakan browserReadPage untuk membaca elemen [e1]..[eN], lalu browserClick/browserType/browserNavigate/browserScroll. Jika captchaDetected=true, BERHENTI dan minta user selesaikan CAPTCHA langsung di browser.]`;
+  return `[Status Browser Companion LIVE: ${st.browser || "Chrome/Brave"} TERHUBUNG — gunakan browserReadPage untuk membaca elemen [e1]..[eN], lalu browserClick/browserType/browserNavigate/browserScroll. Jika captchaDetected=true, BERHENTI dan minta user selesaikan CAPTCHA langsung di browser. Setelah browserType(..., pressEnter: true) di chat/form, periksa field inputAfter — jika teks masih tersisa di kotak ketik, berarti Enter belum mengirimnya sehingga wajib klik tombol Kirim sebelum melapor terkirim.]`;
 }
 
 export async function buildSystemMessage(env, chatId, scope = 'continue', skillsBlock = '') {

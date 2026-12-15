@@ -138,95 +138,21 @@ export async function handleWebhook(request, env, ctx) {
     let text = message.text || message.caption || "";
     let normalizedText = text.trim().toLowerCase();
 
-    // Tombol approval ✅/❌ untuk tool berisiko (suspend → resume loop)
-    if (normalizedText.startsWith("approve:") || normalizedText.startsWith("deny:")) {
+    // Tombol approval ✅/⚡/❌ untuk tool berisiko (suspend → resume loop)
+    if (normalizedText.startsWith("approve:") || normalizedText.startsWith("approve_session:") || normalizedText.startsWith("deny:")) {
       const sepIdx = normalizedText.indexOf(":");
       const decision = normalizedText.slice(0, sepIdx);
       const approvalId = normalizedText.slice(sepIdx + 1).trim();
       ctx.waitUntil((async () => {
-        const { loadApproval, saveApproval } = await import("../agent/approval.js");
-        const approval = await loadApproval(env, approvalId);
-        if (!approval || !approval.snapshot) {
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "approval-nya udah kedaluwarsa wkwk (berlaku 1 jam). kirim ulang aja perintahnya");
-          return;
-        }
-        // Sudah diproses (ketuk ganda / callback ganda dari Telegram) —
-        // JANGAN vonis kedaluwarsa, cukup beri tahu.
-        if (approval.status === "approved" || approval.status === "denied") {
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
-            `yang ini udah aku proses tadi (${approval.status === "approved" ? "lanjut" : "batal"}) wkwk. tunggu hasilnya ya, atau ketuk tombol approval yang paling baru kalo ada`);
-          return;
-        }
-        if (approval.status !== "pending") {
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "approval-nya udah kedaluwarsa wkwk (berlaku 1 jam). kirim ulang aja perintahnya");
-          return;
-        }
-        const acquired = await acquireChatLock(env, chatId);
-        if (!acquired) {
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "bentar, masih ada yg jalan. klik lagi tombolnya abis ini ya");
-          return;
-        }
-        // Tandai consumed (BUKAN hapus) agar ketukan ganda Telegram tidak
-        // divonis "kedaluwarsa". Record hidup 5 menit untuk jendela double-tap.
-        await saveApproval(env, approvalId,
-          { status: decision === "approve" ? "approved" : "denied", snapshot: approval.snapshot }, 300);
-        // Copot tombol dari pesan yang diketuk agar tidak diketuk ulang (best-effort).
-        if (message.message_id) {
-          try {
-            await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                chat_id: Number(chatId),
-                message_id: message.message_id,
-                reply_markup: { inline_keyboard: [] },
-              }),
-            });
-          } catch (_) {}
-        }
-        const snap = approval.snapshot;
-        const resume = {
-          contents: snap.contents,
-          historyLen: snap.historyLen || 0,
-          pendingTool: snap.pending || null,
-          grantedKey: decision === "approve" ? snap.pending?.key : null,
-          deniedKey: decision === "deny" ? snap.pending?.key : null,
-        };
-        try {
-          const { runAgentLoop, buildProviderConfigs } = await import("./message.js");
-          const providerConfigs = await buildProviderConfigs(env);
-          const result = await runAgentLoop(
-            snap.contents, env, String(snap.chatId || chatId), snap.userPrompt || "",
-            providerConfigs, [], Date.now(),
-            { runtime: "altare", resume }
-          );
-          const { addHistory, trimHistory } = await import("../db/index.js");
-          const { markdownToRichHtml } = await import("../utils/formatter.js");
-          const maxHistory = Number(env.MAX_HISTORY) > 0 ? Number(env.MAX_HISTORY) : MAX_HISTORY;
-          const fullContents = result.contents || snap.contents;
-          const newContent = fullContents.slice(snap.historyLen || 0);
-          if (newContent.length > 0) {
-            const cleaned = newContent.map(c => ({
-              role: c.role,
-              parts: (c.parts || []).map(p => p.inline_data ? { text: `[Media: ${p.inline_data.mime_type}]` } : p),
-            }));
-            await addHistory(env, String(snap.chatId || chatId), cleaned);
-            await trimHistory(env, String(snap.chatId || chatId), maxHistory);
-          }
-          if (result.escalationTriggered) {
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "tugas ini butuh akses sistem yang lebih dalam. aku kerjakan di GitHub Actions ya...");
-          } else if (result.finalText) {
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, markdownToRichHtml(result.finalText));
-          } else {
-            const { noFinalTextMessage } = await import("../utils/net.js");
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, noFinalTextMessage(result));
-          }
-        } catch (e) {
-          console.error("[Approval] Resume failed:", e);
-          await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "yah gagal lanjutin tugasnya... coba kirim ulang ya!");
-        } finally {
-          await releaseChatLock(env, chatId);
-        }
+        const { resumeApprovalDecision } = await import("../agent/approval-resume.js");
+        await resumeApprovalDecision({
+          env,
+          chatId,
+          approvalId,
+          decision,
+          messageId: message.message_id || null,
+          source: "telegram",
+        });
       })());
       await markUpdateSeen(env, chatId, updateId);
       return new Response("OK", { status: 200 });

@@ -223,6 +223,20 @@ export function createBrowserBridge() {
     conn?.sendEvent?.("abort", { reason, ts: Date.now() });
   }
 
+  function sendApprovalRequest(chatId, payload = {}) {
+    const cid = String(chatId || "");
+    const conn = connections.get(cid);
+    if (!conn) return false;
+    return conn.sendEvent("approval_request", { ...payload, ts: Date.now() });
+  }
+
+  function clearApprovalRequest(chatId, approvalId) {
+    const cid = String(chatId || "");
+    const conn = connections.get(cid);
+    if (!conn) return false;
+    return conn.sendEvent("approval_clear", { approvalId: String(approvalId || ""), ts: Date.now() });
+  }
+
   function touch(chatId) {
     const cid = String(chatId || "");
     const conn = connections.get(cid);
@@ -255,6 +269,8 @@ export function createBrowserBridge() {
     dispatchCommand,
     submitResult,
     abortSession,
+    sendApprovalRequest,
+    clearApprovalRequest,
     disconnect,
     touch,
     getStatus,
