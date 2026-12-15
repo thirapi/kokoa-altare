@@ -9,6 +9,7 @@ import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
 import { getSessionSummary } from "../agent/session-compact.js";
 import { getMcpToolDeclarations } from "../agent/registry.js";
+import { getActiveMcpManager } from "../mcp/manager.js";
 import { getRecentMemories } from "../db/index.js";
 
 const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
@@ -170,7 +171,8 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Media & profil Telegram -> `imageSearch` + `sendPhoto`, `youtubeMp3` + `sendAudio`, `inspectTelegramUser`.",
     "- Info pribadi / preferensi / jadwal pengingat -> `remember`, `recall`, `recallAll`, `setReminder`.",
     "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
-    "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch` untuk menemukan endpoint MCP dan cara auth-nya, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer` (untuk Basic/Bearer auth sarankan placeholder env `${ENV_VAR}` agar kredensial tidak lewat chat; untuk OAuth 2.1 tombol login otomatis dikirim).",
+    "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch`, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer`. DILARANG meminta atau menyimpan password/kredensial login user ke memory (`remember`) — gunakan OAuth browser atau placeholder env `${ENV_VAR}`.",
+    "- EKSEKUSI TUNTAS DALAM 1 GILIRAN: JANGAN pernah berhenti dengan kalimat janji seperti 'coba aku cek dulu', 'tunggu ya', atau 'aku lihat isi kelasnya' tanpa memanggil tool-nya di respons yang sama. Jika masih butuh tool lanjutan, LANGSUNG panggil sekarang sampai tuntas.",
   ];
   if (isGeneralScope) return common.join("\n");
   return [
@@ -183,6 +185,26 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Revisi PR yang sudah terbuka (perbaiki catatan review / komentar PR) -> JANGAN buat branch baru; langsung delegasikan via `triggerDeveloperWorkflow` (mode `code`) dengan `pr_number` (dan `branch` bila diketahui) agar runner checkout branch PR tersebut, jalankan test, dan push ke PR yang sama.",
     "- Kalau nama repo atau preferensi penting belum disebut, cek `recallAll` dulu sebelum bertanya 1x secara singkat.",
   ].join("\n");
+}
+
+export function buildMcpStatusBlock(env) {
+  const mgr = env?.MCP_MANAGER || getActiveMcpManager();
+  const statuses = mgr?.status?.() || [];
+  if (!statuses.length) return null;
+  const lines = statuses.map((s) => {
+    if (s.connected) {
+      return `- ${s.name}: TERHUBUNG (${s.toolCount} tool aktif, langsung siap dipanggil sekarang)`;
+    }
+    if (s.needsAuth) {
+      return `- ${s.name}: BELUM LOGIN OAUTH (minta user klik tombol login atau /mcp auth ${s.name})`;
+    }
+    return `- ${s.name}: OFFLINE (${s.error || "tidak tersambung"})`;
+  });
+  const hasConnected = statuses.some((s) => s.connected);
+  const hint = hasConnected
+    ? "\n(Jika butuh konteks seperti kode kelas/profil user untuk menyaring data panjang, panggil tool profil/KRS terkait sekaligus sebelum bertanya ke user.)"
+    : "";
+  return `[Status Server MCP LIVE saat ini — sumber kebenaran, abaikan status lama di history:]\n${lines.join("\n")}${hint}`;
 }
 
 export async function buildSystemMessage(env, chatId, scope = 'continue', skillsBlock = '') {
@@ -270,7 +292,8 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
 
   const memoryHint =
     "kalo pengguna ngasih info penting (nama, kesukaan, project, dll), simpen pake `remember`. " +
-    "nanti kalo perlu tinggal pake `recall` atau `recallAll`.";
+    "nanti kalo perlu tinggal pake `recall` atau `recallAll`. " +
+    "DILARANG menyimpan password, PIN, atau kredensial login akun user ke memory.";
 
   const reminderHint =
     "kalo pengguna minta diingetin sesuatu, pake `setReminder`. nanti bakal dikirim otomatis.";
@@ -334,6 +357,7 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     relevantMemoriesBlock(env.__RELEVANT_MEMORIES),
     sessionSummaryBlock,
     skillsBlock || null,
+    buildMcpStatusBlock(env),
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
     buildToolRoutingGuide(isGeneralScope),

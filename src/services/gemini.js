@@ -7,7 +7,7 @@ import { detectScope, extractLatestUserText, isRepoTool, recentUserTexts } from 
 import { withNetworkRetry } from "../utils/net.js";
 import { buildSkillsBlock, getForcedSkill } from "../agent/skills.js";
 import { planModeBanner } from "../agent/mode.js";
-import { buildToolRoutingGuide } from "./groq.js";
+import { buildToolRoutingGuide, buildMcpStatusBlock } from "./groq.js";
 import { getSessionSummary } from "../agent/session-compact.js";
 import { getMcpToolDeclarations } from "../agent/registry.js";
 
@@ -85,7 +85,8 @@ const planningHint =
 
 const memoryHint =
   "kalo pengguna ngasih info penting (nama, kesukaan, project, dll), simpen pake `remember`. " +
-  "nanti kalo perlu tinggal pake `recall` atau `recallAll`.";
+  "nanti kalo perlu tinggal pake `recall` atau `recallAll`. " +
+  "DILARANG menyimpan password, PIN, atau kredensial login akun user ke memory.";
 
 const reminderHint =
   "kalo pengguna minta diingetin sesuatu, pake `setReminder`. nanti bakal dikirim otomatis.";
@@ -177,6 +178,7 @@ export async function fetchGeminiGenerate(model, key, contents, env, chatId) {
     relevantMemoriesBlock(env.__RELEVANT_MEMORIES),
     sessionSummaryBlock,
     skillsBlock || null,
+    buildMcpStatusBlock(env),
     modeBanner,
     isGeneralScope ? generalLimitsContext : limitsContext,
     buildToolRoutingGuide(isGeneralScope),

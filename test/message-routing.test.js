@@ -28,7 +28,7 @@ vi.mock("../src/db/index.js", async () => {
   };
 });
 
-import { processMessage } from "../src/handlers/message.js";
+import { processMessage, runAgentLoop, looksLikeDeferredActionNarration, buildProviderConfigs } from "../src/handlers/message.js";
 import { cancelActiveRun } from "../src/agent/active-runs.js";
 import { fetchGeminiGenerate } from "../src/services/gemini.js";
 import { callGitHubAPI } from "../src/services/github.js";
@@ -161,5 +161,38 @@ describe("notifikasi proses", () => {
     fetchGeminiGenerate.mockImplementationOnce(() => slow(text("haii juga"), 40));
     await processMessage(msg("haii"), env);
     expect(sentTexts().filter(isProgress)).toHaveLength(0);
+  });
+});
+
+describe("anti-narration auto-continue", () => {
+  it("looksLikeDeferredActionNarration mendeteksi kalimat janji dan melewatkan pertanyaan/jawaban biasa", () => {
+    expect(looksLikeDeferredActionNarration("login udah aktif wkwk. ada kelas Bahasa Inggris (id 75). coba aku lihat isi kelasnya cari link meet.")).toBe(true);
+    expect(looksLikeDeferredActionNarration("coba aku coba panggil kulino_kelas sekarang, kalau error artinya belom terhubung. tunggu ya.")).toBe(true);
+    expect(looksLikeDeferredActionNarration("kamu kelasnya apa?")).toBe(false);
+    expect(looksLikeDeferredActionNarration("klik tombol login dulu ya biar tersambung.")).toBe(false);
+    expect(looksLikeDeferredActionNarration("ini link meet kelas Bahasa Inggris A14.7705: https://meet.google.com/cwm-fqbr-yec")).toBe(false);
+  });
+
+  it("runAgentLoop otomatis melanjutkan saat model berhenti di kalimat janji tanpa tool call", async () => {
+    fetchGeminiGenerate
+      .mockResolvedValueOnce(text("ada kelas Bahasa Inggris (id 75). coba aku lihat isi kelasnya cari link meet."))
+      .mockResolvedValueOnce(call("webSearch", { query: "link meet" }))
+      .mockResolvedValueOnce(text("ketemu! link meet kelas kamu: https://meet.google.com/abc"));
+
+    const res = await runAgentLoop(
+      [{ role: "user", parts: [{ text: "carikan link meet bahasa inggris" }] }],
+      env,
+      "5",
+      "carikan link meet bahasa inggris",
+      await buildProviderConfigs(env),
+      [],
+      Date.now(),
+    );
+
+    expect(fetchGeminiGenerate).toHaveBeenCalledTimes(3);
+    expect(res.finalText).toBe("ketemu! link meet kelas kamu: https://meet.google.com/abc");
+    const serialized = JSON.stringify(res.contents);
+    expect(serialized).not.toContain("coba aku lihat isi kelasnya");
+    expect(serialized).not.toContain("kalimat janji");
   });
 });

@@ -1,4 +1,4 @@
-import { updateTaskStatus, setMemory, deleteMemoriesByPrefix, getGHAContext, consumeGHAContext, getMemory, saveGHAContext, getHistory } from "../db/index.js";
+import { updateTaskStatus, setMemory, deleteMemoriesByPrefix, getGHAContext, consumeGHAContext, getMemory, saveGHAContext, getHistory, addHistory } from "../db/index.js";
 import { isAuthorizedRequest } from "../utils/auth.js";
 
 
@@ -58,6 +58,12 @@ export async function handleAPI(request, env, ctx) {
           done.chatId,
           `MCP *${done.serverName}* berhasil terhubung! (${toolCount} tool aktif)`,
         );
+      }
+      if (env?.DB && done.chatId) {
+        await addHistory(env, done.chatId, [{
+          role: "model",
+          parts: [{ text: `MCP ${done.serverName} berhasil terhubung! (${toolCount} tool aktif)` }],
+        }]).catch(() => {});
       }
       return htmlPage(
         "MCP Berhasil Terhubung",

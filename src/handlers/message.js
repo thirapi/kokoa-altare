@@ -51,6 +51,16 @@ function envNumber(env, key) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+export function looksLikeDeferredActionNarration(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (/\?\s*$/.test(trimmed)) return false;
+  if (/(klik tombol|login dulu|setujui|konfirmasi|github actions|berjalan di latar belakang|nanti aku kabarin|batal)/i.test(trimmed)) {
+    return false;
+  }
+  return /\b(tunggu ya|tunggu sebentar|bentar ya|sebentar ya|coba aku (?:coba )?(?:cek|lihat|panggil|cari|buka|ambil)|aku (?:coba )?(?:cek|lihat|panggil|cari|buka) dulu|sedang aku (?:cek|cari|lihat)|aku akan (?:cek|lihat|panggil|cari))\b/i.test(trimmed);
+}
+
 export async function runAgentLoop(currentContents, env, chatId, userPrompt, providerConfigs, history, startTime, options = {}) {
   // Default = batas Cloudflare Worker; host Altare (tanpa batas platform) menaikkannya lewat env.
   const maxTime = options.executionTimeout || envNumber(env, "EXECUTION_TIMEOUT_MS") || EXECUTION_TIMEOUT;
@@ -65,6 +75,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   let escalationTriggered = false;
   const toolCache = new Map();
   let selfReflectionRun = false;
+  let narrationRetries = 0;
   let emptyOutputRetries = 0;
   let workflowDispatched = false;
   let filesModified = false;
@@ -662,6 +673,18 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           role: "user",
           parts: [{ text: "Tolong periksa kembali pekerjaanmu (Self-Reflection). Apakah semua kode baru sudah bebas dari error sintaks, import yang kurang, atau bug logika? Periksa kembali file yang diubah lewat getFileContent jika perlu. Jika ada yang kurang atau salah, perbaiki sekarang dengan tool. Jika sudah sempurna, berikan jawaban penutup." }],
           _selfReflection: true
+        });
+        continue;
+      }
+      if (looksLikeDeferredActionNarration(dynamicTextPart) && narrationRetries < 2 && iteration < maxIterations) {
+        narrationRetries++;
+        modelContent._selfReflection = true;
+        tracer.add("nudge", "auto-continue", { note: "narasi janji tanpa tool call" });
+        await sendProgress(`langkah ${iteration}: melanjutkan eksekusi tool...`);
+        currentContents.push({
+          role: "user",
+          parts: [{ text: "Kamu baru saja menulis kalimat janji akan mengecek/memanggil tool tanpa benar-benar menyertakan tool call. JANGAN berhenti di tengah jalan atau menyuruh user menunggu — LANGSUNG panggil tool yang dibutuhkan SEKARANG sampai tugas user tuntas, baru berikan jawaban akhirnya." }],
+          _selfReflection: true,
         });
         continue;
       }

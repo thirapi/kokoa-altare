@@ -9,7 +9,7 @@ import { registerMcpTools, isReadOnlyTool, validateToolArgs } from "../src/agent
 import { needsApproval, approvalPromptText } from "../src/agent/approval.js";
 import { wrapUntrusted } from "../src/agent/injection.js";
 import { executeTool } from "../src/tools/executor.js";
-import { selectTools } from "../src/services/groq.js";
+import { selectTools, buildMcpStatusBlock } from "../src/services/groq.js";
 
 const cleanups = [];
 afterEach(async () => {
@@ -215,5 +215,18 @@ describe("MCP Client & Manager", () => {
     });
     expect(envText).toContain("Basic ${SIADIN_BASIC_AUTH}");
     expect(envText).not.toContain("[REDACTED]");
+  });
+
+  it("buildMcpStatusBlock menampilkan status LIVE server MCP atau null bila kosong", () => {
+    expect(buildMcpStatusBlock({})).toBeNull();
+    const mgrMock = {
+      status: () => [
+        { name: "siadin", connected: true, toolCount: 27, needsAuth: false },
+        { name: "notion", connected: false, toolCount: 0, needsAuth: true },
+      ],
+    };
+    const block = buildMcpStatusBlock({ MCP_MANAGER: mgrMock });
+    expect(block).toContain("siadin: TERHUBUNG (27 tool aktif");
+    expect(block).toContain("notion: BELUM LOGIN OAUTH");
   });
 });

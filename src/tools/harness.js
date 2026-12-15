@@ -31,7 +31,7 @@ export function modifiesRepoFiles(toolName) {
  * Memotong string panjang dengan mempertahankan 60% awal dan 40% akhir
  * agar stack trace/error di bagian belakang tidak ikut hilang.
  */
-export function headTailTruncate(str, maxChars = 15000, label = "Hasil") {
+export function headTailTruncate(str, maxChars = 40000, label = "Hasil") {
   if (typeof str !== 'string' || str.length <= maxChars) return str;
   const headLen = Math.ceil(maxChars * 0.6);
   const tailLen = Math.max(0, maxChars - headLen);
@@ -40,7 +40,7 @@ export function headTailTruncate(str, maxChars = 15000, label = "Hasil") {
   return `${str.slice(0, headLen)}\n\n... [${label} dipotong: ${omitted} karakter di tengah disembunyikan] ...\n\n${tail}`;
 }
 
-export function safeTruncate(output, maxChars = 15000) {
+export function safeTruncate(output, maxChars = 40000) {
   if (output === null || output === undefined) return output;
   if (typeof output === 'string') {
     return headTailTruncate(output, maxChars, "Hasil");
@@ -97,7 +97,7 @@ export async function runHarnessToolCall(name, args, env, chatId, toolCache, opt
       }, timeoutMs);
     });
     const rawResult = await Promise.race([execPromise, timeoutPromise]);
-    const sanitized = safeTruncate(rawResult, options.maxOutputChars || 15000);
+    const sanitized = safeTruncate(rawResult, options.maxOutputChars || 40000);
     if (canCache && toolCache) {
       toolCache.set(cacheKey, sanitized);
     }
