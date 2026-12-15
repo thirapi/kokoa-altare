@@ -25,11 +25,21 @@ if ! node_ok; then
 fi
 node_ok || { echo "gagal memasang Node 22 di /opt/node" >&2; exit 1; }
 echo ">> node $(/opt/node/bin/node -v) di /opt/node"
-mkdir -p /var/lib/kokoa-altare /var/backups/kokoa-altare
-chmod 700 /var/lib/kokoa-altare /var/backups/kokoa-altare
 
-mkdir -p /opt/kokoa-altare/releases /etc/kokoa-altare
-chmod 700 /etc/kokoa-altare
+# Konverter MP3 lokal: ffmpeg + yt-dlp (untuk youtubeMp3 di Altare).
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg
+fi
+if [ ! -x /usr/local/bin/yt-dlp ]; then
+  curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux" -o /usr/local/bin/yt-dlp
+  chmod 755 /usr/local/bin/yt-dlp
+fi
+
+mkdir -p /var/lib/kokoa-altare /var/backups/kokoa-altare /var/cache/kokoa-yt-mp3
+chmod 700 /var/lib/kokoa-altare /var/backups/kokoa-altare /var/cache/kokoa-yt-mp3
+
+mkdir -p /opt/kokoa-altare/releases /etc/kokoa-altare /etc/kokoa-altare/skills
+chmod 700 /etc/kokoa-altare /etc/kokoa-altare/skills
 if [ ! -f /etc/kokoa-altare/env ]; then
   (umask 077; cat > /etc/kokoa-altare/env <<'ENV'
 # Altare = host native utama bot: semua secret bot ada di sini (chmod 600).
@@ -59,15 +69,66 @@ ENV
   )
   echo ">> /etc/kokoa-altare/env dibuat. ISI RUNNER_SECRET dulu sebelum start."
 fi
+# Pastikan MP3_CONVERTER_URL & MP3_CONVERTER_SECRET terisi (tanpa menimpa yang sudah ada / mencetak secret).
+/opt/node/bin/node -e '
+const fs = require("fs"), crypto = require("crypto");
+const p = "/etc/kokoa-altare/env";
+let lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
+const ensure = (k, val) => {
+  const idx = lines.findIndex((l) => l.startsWith(k + "="));
+  if (idx === -1) lines.push(k + "=" + val);
+  else if (!lines[idx].slice(k.length + 1).trim()) lines[idx] = k + "=" + val;
+};
+ensure("MP3_CONVERTER_URL", "http://127.0.0.1:8091");
+ensure("MP3_CONVERTER_SECRET", crypto.randomBytes(24).toString("hex"));
+fs.writeFileSync(p, lines.join("\n").replace(/\n*$/, "\n"), { mode: 0o600 });
+'
 chmod 600 /etc/kokoa-altare/env
 
+if [ ! -f /etc/kokoa-altare/policy.json ]; then
+  (umask 077; cat > /etc/kokoa-altare/policy.json <<'POLICY'
+{
+  "rules": [
+    {
+      "tool": "createOrUpdateFile",
+      "match": { "path": "(^|/)\\.env(\\.|$)|credentials|secret" },
+      "action": "deny",
+      "reason": "Dilarang mengubah file secret/.env lewat bot."
+    },
+    {
+      "tool": "deleteFile",
+      "match": { "path": "(^|/)\\.env(\\.|$)|credentials|secret" },
+      "action": "deny",
+      "reason": "Dilarang menghapus file secret/.env lewat bot."
+    }
+  ],
+  "hooks": {
+    "postToolUse": [
+      {
+        "tool": "webFetch",
+        "redactPatterns": ["ghp_[A-Za-z0-9_]+", "github_pat_[A-Za-z0-9_]+", "sk-[A-Za-z0-9_-]{16,}"]
+      },
+      {
+        "tool": "mcp__*",
+        "redactPatterns": ["ghp_[A-Za-z0-9_]+", "github_pat_[A-Za-z0-9_]+", "sk-[A-Za-z0-9_-]{16,}"]
+      }
+    ]
+  }
+}
+POLICY
+  )
+fi
+chmod 600 /etc/kokoa-altare/policy.json
+
 install -m 700 "$HERE/run-kokoa-altare.sh" /usr/local/bin/run-kokoa-altare.sh
+install -m 700 "$HERE/run-yt-mp3.sh" /usr/local/bin/run-yt-mp3.sh
 install -m 644 "$HERE/kokoa-altare.conf" /etc/supervisor/conf.d/kokoa-altare.conf
+install -m 644 "$HERE/yt-mp3.conf" /etc/supervisor/conf.d/kokoa-yt-mp3.conf
 
 if [ -e /opt/kokoa-altare/current ]; then
   supervisorctl reread
-  supervisorctl update kokoa-altare
-  supervisorctl status kokoa-altare || true
+  supervisorctl update kokoa-altare kokoa-yt-mp3
+  supervisorctl status kokoa-altare kokoa-yt-mp3 || true
 else
   echo ">> belum ada rilis di /opt/kokoa-altare/current; jalankan deploy.sh dari laptop."
 fi

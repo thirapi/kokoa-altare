@@ -467,7 +467,7 @@ export async function handleWebhook(request, env, ctx) {
         ctx.waitUntil(sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "ga ada tugas terakhir yang bisa diulang wkwk"));
         return new Response("OK", { status: 200 });
       }
-      message = { ...message, text: last, caption: undefined, photo: undefined, voice: undefined };
+      message = { ...message, text: last, caption: undefined, photo: undefined, voice: undefined, document: undefined };
       text = last;
       normalizedText = last.trim().toLowerCase();
     }
@@ -539,6 +539,7 @@ export async function handleWebhook(request, env, ctx) {
         hasActiveRun(chatId)
         && !message.photo
         && !message.voice
+        && !message.document
         && text.trim()
         && !normalizedText.startsWith("/")
       ) {
@@ -555,7 +556,7 @@ export async function handleWebhook(request, env, ctx) {
       console.log(`Chat ${chatId} locked (SQLite), queueing message.`);
       await env.CHAT_HISTORY.put(`pending:${chatId}`, JSON.stringify({
         updateId, text: message.text, caption: message.caption,
-        photo: message.photo, voice: message.voice,
+        photo: message.photo, voice: message.voice, document: message.document,
         timestamp: Date.now(),
       }), { expirationTtl: 300 });
       ctx.waitUntil(sendTelegramMessage(

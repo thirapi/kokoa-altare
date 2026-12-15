@@ -24,8 +24,8 @@ git archive --format=tar HEAD | ssh "$SSH_HOST" "set -e
   bash \"\$R/deploy/altare/setup.sh\"   # idempoten: Node, env, wrapper & conf supervisord
   cd \"\$R\" && PATH=/opt/node/bin:\$PATH npm ci --omit=dev --no-audit --no-fund --silent
   ln -sfn \"\$R\" /opt/kokoa-altare/current.new && mv -T /opt/kokoa-altare/current.new /opt/kokoa-altare/current
-  supervisorctl reread >/dev/null && supervisorctl update kokoa-altare >/dev/null
-  supervisorctl restart kokoa-altare
+  supervisorctl reread >/dev/null && supervisorctl update kokoa-altare kokoa-yt-mp3 >/dev/null
+  supervisorctl restart kokoa-altare kokoa-yt-mp3 || supervisorctl restart kokoa-altare
   ls -1dt /opt/kokoa-altare/releases/* | tail -n +4 | xargs -r rm -rf
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fsS -m 3 http://127.0.0.1:8090/health; then echo; exit 0; fi

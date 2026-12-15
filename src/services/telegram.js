@@ -183,7 +183,7 @@ export async function sendTelegramAudio(token, chatId, audioUrl, performer = "",
 export const TG_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 
 export async function sendTelegramAudioUpload(token, chatId, audioUrl, performer = "", title = "", caption = "") {
-  const src = await fetch(audioUrl, { signal: AbortSignal.timeout(20000) });
+  const src = await fetch(audioUrl, { signal: AbortSignal.timeout(60000) });
   if (!src.ok) {
     const detail = (await src.text().catch(() => "")).slice(0, 150);
     throw new Error(`unduh audio gagal (HTTP ${src.status}) ${detail}`.trim());
@@ -212,6 +212,42 @@ export async function sendTelegramAudioUpload(token, chatId, audioUrl, performer
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(`sendAudio (upload) gagal (${res.status}): ${errText.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  return data.result || { ok: true };
+}
+
+export const TG_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+export async function sendTelegramDocument(token, chatId, filename, content, caption = "", mimeType = "text/plain; charset=utf-8") {
+  const safeName = String(filename || "file.txt")
+    .split(/[\\/]/).pop()
+    .replace(/[\x00-\x1f\x7f]+/g, "")
+    .trim()
+    .slice(0, 120) || "file.txt";
+  const bytes = typeof content === "string"
+    ? new TextEncoder().encode(content)
+    : (content instanceof Uint8Array ? content : new TextEncoder().encode(String(content ?? "")));
+  if (bytes.byteLength > TG_DOCUMENT_MAX_BYTES) {
+    throw new Error(`dokumen ${Math.round(bytes.byteLength / 1e6)} MB melebihi batas 10 MB`);
+  }
+
+  const send = async (html) => {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("document", new Blob([bytes], { type: mimeType || "text/plain; charset=utf-8" }), safeName);
+    if (caption) {
+      form.append("caption", (html ? caption : stripHtml(caption)).slice(0, 1000));
+      if (html) form.append("parse_mode", "HTML");
+    }
+    return fetchWithTimeout(TG_API(token, "sendDocument"), { method: "POST", body: form }, 30000);
+  };
+
+  let res = await send(Boolean(caption));
+  if (!res.ok && caption) res = await send(false);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`sendDocument gagal (${res.status}): ${errText.slice(0, 200)}`);
   }
   const data = await res.json();
   return data.result || { ok: true };

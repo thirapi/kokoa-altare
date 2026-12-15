@@ -22,6 +22,7 @@ import { mkdirSync, existsSync, statSync, createReadStream, readdirSync, renameS
 import { join } from "node:path";
 
 const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || "127.0.0.1";
 const SECRET = process.env.MP3_CONVERTER_SECRET || "";
 const CACHE_DIR = process.env.CACHE_DIR || join(process.cwd(), "mp3-cache");
 const BITRATE = process.env.MP3_BITRATE || "128K"; // 128 kbps ≈ 1 MB/menit
@@ -157,4 +158,4 @@ setInterval(() => {
   }
 }, 3600_000).unref();
 
-server.listen(PORT, () => console.log(`yt-mp3-server jalan di http://localhost:${PORT} (cache: ${CACHE_DIR})`));
+server.listen(PORT, HOST, () => console.log(`yt-mp3-server jalan di http://${HOST}:${PORT} (cache: ${CACHE_DIR})`));

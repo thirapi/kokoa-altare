@@ -1,7 +1,7 @@
 import { callGitHubAPI } from "../services/github.js";
 import { bufferToBase64 } from "../utils/array.js";
 import { webSearch, webFetch, imageSearch, songSearch, youtubeSearch, freeMusicSearch, youtubeMp3, isMp3ConverterUrl } from "../services/search.js";
-import { sendTelegramPhoto, sendTelegramAudio, sendTelegramAudioUpload, getTelegramUserInfo } from "../services/telegram.js";
+import { sendTelegramPhoto, sendTelegramAudio, sendTelegramAudioUpload, sendTelegramDocument, getTelegramUserInfo } from "../services/telegram.js";
 import {
   getTrelloBoard,
   getTrelloLists,
@@ -396,6 +396,17 @@ export async function executeTool(name, args, env, chatId) {
         return await sendTelegramAudioUpload(env.TELEGRAM_BOT_TOKEN, chatId, args.audioUrl, args.performer || "", args.title || "", args.caption || "");
       }
       return await sendTelegramAudio(env.TELEGRAM_BOT_TOKEN, chatId, args.audioUrl, args.performer || "", args.title || "", args.caption || "");
+    }
+    case "sendDocument": {
+      if (!env.TELEGRAM_BOT_TOKEN) return { error: "Token Telegram tidak tersedia." };
+      return await sendTelegramDocument(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        args.filename,
+        args.content,
+        args.caption || "",
+        args.mimeType || "text/plain; charset=utf-8",
+      );
     }
     case "inspectTelegramUser": {
       if (!env.TELEGRAM_BOT_TOKEN) return { error: "Token Telegram tidak tersedia." };

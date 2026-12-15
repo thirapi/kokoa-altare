@@ -58,12 +58,13 @@ const ESSENTIAL_TOOLS = [
 
 const MEDIA_TOOLS = [
   'imageSearch', 'songSearch', 'youtubeSearch', 'freeMusicSearch',
-  'youtubeMp3', 'sendPhoto', 'sendAudio', 'sendLegalFile',
+  'youtubeMp3', 'sendPhoto', 'sendAudio', 'sendDocument', 'sendLegalFile',
 ];
 
 const MEDIA_KEYWORDS = [
   'gambar', 'foto', 'image', 'pic', 'lagu', 'musik', 'audio',
   'video', 'youtube', 'mp3', 'lirik', 'cover', 'denger', 'tonton',
+  'dokumen', 'document', 'export', 'csv', 'pdf', 'laporan',
 ];
 
 const TRELLO_TOOLS = [
@@ -223,6 +224,7 @@ export async function buildSystemMessage(env, chatId, scope = 'continue', skills
     "kalo user minta/kirim/putar lagu (DEFAULT, termasuk minta mp3/full): pake `youtubeMp3` lalu kirim mp3Url-nya via `sendAudio` (title + performer=channel) — itu lagu FULL, jangan kirim cuplikan. " +
     "`songSearch` (cuplikan 30 detik) HANYA kalau user eksplisit minta cuplikan/preview/info lagu (album, rilis), ATAU `youtubeMp3` error -> panggil `songSearch` lalu kirim `previewUrl` via `sendAudio`, DAN tulis `watchUrl` di teks balasan. JANGAN pernah masukkan `watchUrl` (youtube.com/youtu.be) ke `sendAudio`. kirim HANYA yang diminta user (minta audio saja -> jangan kirim photo/cover). " +
     "musik gratis/cc -> `freeMusicSearch` lalu kirim downloadUrl-nya via `sendAudio` full + sebut artisnya. " +
+    "kalo user minta dikirimin hasil sebagai file/laporan/CSV/Markdown -> kirim via `sendDocument`. " +
     "kalo user reply pesan orang dan minta info/impression tentang dia -> `inspectTelegramUser` pakai user_id dari konteks reply, lalu sampaikan nama/username/bio + kirim foto profilnya via `sendPhoto` (imageUrl = photoFileId).";
 
   // Scope umum: cabut SEMUA konteks repo/code dari system prompt (bukan cuma imbauan).

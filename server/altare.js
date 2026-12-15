@@ -23,7 +23,7 @@ export const ALTARE_DEFAULTS = {
   MAX_AGENT_ITERATIONS: "120",
   MAX_HISTORY: "40",                    // pesan riwayat per chat
   LOCK_TTL_SECONDS: "1920",             // > EXECUTION_TIMEOUT_MS + pengiriman
-  PROVIDER_REQUEST_TIMEOUT_MS: "120000", // satu request ke provider AI
+  PROVIDER_REQUEST_TIMEOUT_MS: "55000",  // satu request ke provider AI (failover cepat)
   TELEGRAM_TRANSPORT: "polling",        // "polling" (default) atau "webhook"
 };
 

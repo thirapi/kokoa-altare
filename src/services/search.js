@@ -390,7 +390,7 @@ export async function youtubeMp3(query, env) {
   if (!base || !secret) {
     return {
       ...video,
-      error: "Konverter MP3 belum dipasang (MP3_CONVERTER_URL/MP3_CONVERTER_SECRET kosong). Bagikan watchUrl saja ke user.",
+      error: "Konverter MP3 belum dipasang (MP3_CONVERTER_URL/MP3_CONVERTER_SECRET kosong). Panggil songSearch untuk kirim cuplikan 30 detik via sendAudio DAN bagikan watchUrl di teks balasan.",
     };
   }
 
@@ -402,11 +402,11 @@ export async function youtubeMp3(query, env) {
   try {
     const res = await fetch(prepareUrl, { signal: AbortSignal.timeout(10000) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ...video, error: `Konversi MP3 gagal: ${data.error || `HTTP ${res.status}`}. Bagikan watchUrl saja.` };
+    if (!res.ok) return { ...video, error: `Konversi MP3 gagal: ${data.error || `HTTP ${res.status}`}. Panggil songSearch untuk cuplikan 30 detik via sendAudio DAN bagikan watchUrl di teks balasan.` };
     status = data.status || "unknown";
   } catch (e) {
     if (e?.name !== "TimeoutError") {
-      return { ...video, error: `Konverter MP3 tidak bisa dihubungi (${e.message}). Bagikan watchUrl saja.` };
+      return { ...video, error: `Konverter MP3 tidak bisa dihubungi (${e.message}). Panggil songSearch untuk cuplikan 30 detik via sendAudio DAN bagikan watchUrl di teks balasan.` };
     }
     status = "converting";
   }

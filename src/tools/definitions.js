@@ -644,6 +644,32 @@ export const githubTools = [
         },
       },
       {
+        name: "sendDocument",
+        description: "Mengirim file dokumen teks/kode/CSV/JSON/Markdown hasil olahan langsung ke chat Telegram saat ini sebagai lampiran.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            filename: {
+              type: "STRING",
+              description: "Nama file termasuk ekstensi (contoh: laporan.md, data.csv, patch.diff).",
+            },
+            content: {
+              type: "STRING",
+              description: "Isi teks lengkap file yang akan dikirim.",
+            },
+            caption: {
+              type: "STRING",
+              description: "Keterangan singkat opsional untuk lampiran.",
+            },
+            mimeType: {
+              type: "STRING",
+              description: "MIME type opsional (default text/plain; charset=utf-8).",
+            },
+          },
+          required: ["filename", "content"],
+        },
+      },
+      {
         name: "createTaskPlan",
         description: "Membuat rencana tugas (task plan) dengan beberapa langkah. Gunakan ini ketika pengguna memberikan perintah kompleks yang butuh banyak langkah. Buat daftar langkah-langkahnya, eksekusi satu per satu, dan update status setiap langkah.",
         parameters: {
