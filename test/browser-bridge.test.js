@@ -24,7 +24,7 @@ import {
 } from "../src/agent/approval.js";
 import { resumeApprovalDecision } from "../src/agent/approval-resume.js";
 import { safeTruncate } from "../src/tools/harness.js";
-import { runAgentLoop } from "../src/handlers/message.js";
+import { runAgentLoop, looksLikeLazyBrowserDelegation } from "../src/handlers/message.js";
 import { wrapUntrusted, EXTERNAL_WRITE_TOOLS } from "../src/agent/injection.js";
 import { selectTools, buildBrowserStatusBlock } from "../src/services/groq.js";
 import { fakeKV, req } from "./helpers.js";
@@ -175,12 +175,16 @@ describe("Browser Bridge & Pairing Token", () => {
   it("keamanan tool browser: approval, URL protocol guard, untrusted_content, & live context", async () => {
     expect(isReadOnlyTool("browserStatus")).toBe(true);
     expect(isReadOnlyTool("browserReadPage")).toBe(true);
+    expect(isReadOnlyTool("browserScroll")).toBe(true);
     expect(isReadOnlyTool("browserClick")).toBe(false);
 
     expect(needsApproval("browserReadPage", {})).toBe(false);
+    expect(needsApproval("browserScroll", { direction: "down" })).toBe(false);
+    expect(EXTERNAL_WRITE_TOOLS.has("browserScroll")).toBe(false);
+    expect(needsApproval("browserNavigate", { url: "https://example.com" })).toBe(false);
+    expect(needsApproval("browserNavigate", { url: "https://shop.ex/checkout/pay" })).toBe(true);
     expect(needsApproval("browserClick", { ref: "e1" })).toBe(true);
     expect(needsApproval("browserType", { ref: "e2", text: "halo" })).toBe(true);
-    expect(needsApproval("browserNavigate", { url: "https://example.com" })).toBe(true);
     expect(EXTERNAL_WRITE_TOOLS.has("browserClick")).toBe(true);
 
     const bridge = createBrowserBridge();
@@ -337,6 +341,88 @@ describe("Browser Bridge & Pairing Token", () => {
     expect(secondCallParts.some((p) => p.inline_data?.data === "JPGDATA123")).toBe(true);
     // Di returned contents (untuk history), base64 gambar sudah dibersihkan
     expect(JSON.stringify(res.contents)).not.toContain("JPGDATA123");
+
+    bridge.closeAll();
+    await reader.cancel().catch(() => {});
+  });
+
+  it("endSession mengirim SSE session_end setelah browser turn selesai, natural selectTools aktif tanpa /browser, & anti-ngeyel", async () => {
+    // 1. bridge.endSession mengirim SSE event: session_end
+    const bridge = createBrowserBridge();
+    const { stream } = bridge.openStream("55", { browser: "Brave" });
+    const reader = stream.getReader();
+    await reader.read(); // connected
+
+    expect(bridge.endSession("55", "turn_complete")).toBe(true);
+    const endChunk = new TextDecoder().decode((await reader.read()).value);
+    expect(endChunk).toContain("event: session_end");
+    expect(endChunk).toContain("turn_complete");
+
+    // 2. runAgentLoop memanggil endSession saat selesai normal, dan TIDAK saat ApprovalPending
+    const endSpy = vi.spyOn(bridge, "endSession");
+    const rawDb = openDatabase(":memory:");
+    rawDb.exec(SCHEMA_SQL);
+    const env = { DB: createD1(rawDb), CHAT_HISTORY: createKV(rawDb), BROWSER_BRIDGE: bridge };
+
+    let step = 0;
+    const providerFinish = [{
+      name: "gemini",
+      keys: ["k1"],
+      models: ["m1"],
+      callAI: async () => {
+        step++;
+        if (step === 1) {
+          return { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "browserScroll", args: { direction: "down" } } }] } }] };
+        }
+        return { candidates: [{ content: { role: "model", parts: [{ text: "sudah digulir ke bawah!" }] } }] };
+      },
+    }];
+    const doneRes = await runAgentLoop(
+      [{ role: "user", parts: [{ text: "scroll ke bawah" }] }],
+      env,
+      "55",
+      "scroll ke bawah",
+      providerFinish,
+      [],
+      Date.now(),
+      { toolExecutor: async () => ({ scrolled: true }) },
+    );
+    expect(doneRes.finalText).toBe("sudah digulir ke bawah!");
+    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(endSpy).toHaveBeenCalledWith("55", "turn_complete");
+
+    endSpy.mockClear();
+    const providerPause = [{
+      name: "gemini",
+      keys: ["k1"],
+      models: ["m1"],
+      callAI: async () => ({
+        candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "browserClick", args: { ref: "e6" } } }] } }],
+      }),
+    }];
+    await expect(runAgentLoop(
+      [{ role: "user", parts: [{ text: "klik e6" }] }],
+      env,
+      "55",
+      "klik e6",
+      providerPause,
+      [],
+      Date.now(),
+      { notifyApproval: async () => {} },
+    )).rejects.toBeInstanceOf(ApprovalPending);
+    expect(endSpy).not.toHaveBeenCalled();
+
+    // 3. selectTools memicu browser tools dari perintah natural tanpa /browser
+    const naturalTools = selectTools("coba buka x ku dan cek dm", [], { dropNicheTools: false, browserConnected: false })
+      .map((t) => t.function.name);
+    expect(naturalTools).toContain("browserNavigate");
+    expect(naturalTools).toContain("browserReadPage");
+    expect(naturalTools).toContain("browserClick");
+
+    // 4. looksLikeLazyBrowserDelegation menangkap pesan menyuruh user klik/buka sendiri kecuali CAPTCHA/login
+    expect(looksLikeLazyBrowserDelegation("coba kamu klik tombol Obrolan di sidebar (ref e6) atau buka x.com/i/chat di browser kamu")).toBe(true);
+    expect(looksLikeLazyBrowserDelegation("ada CAPTCHA di halaman ini, coba kamu selesaikan dulu di browser ya")).toBe(false);
+    expect(looksLikeLazyBrowserDelegation("aku udah klik tombol Obrolan (ref e6) dan ini isi chatnya")).toBe(false);
 
     bridge.closeAll();
     await reader.cancel().catch(() => {});

@@ -62,6 +62,17 @@ export function looksLikeDeferredActionNarration(text) {
   return /\b(tunggu ya|tunggu sebentar|bentar ya|sebentar ya|coba aku (?:coba )?(?:cek|lihat|panggil|cari|buka|ambil)|aku (?:coba )?(?:cek|lihat|panggil|cari|buka) dulu|sedang aku (?:cek|cari|lihat)|aku akan (?:cek|lihat|panggil|cari))\b/i.test(trimmed);
 }
 
+export function looksLikeLazyBrowserDelegation(text) {
+  const s = String(text || "").trim();
+  if (!s || s.length > 900) return false;
+  if (/(captcha|2fa|two[- ]?factor|otp|login|masuk akun|verifikasi akun|password|kata sandi)/i.test(s)) {
+    return false;
+  }
+  return /(?:^|[.!?\n]\s*|,\s*)(?:coba (?:kamu )?|silakan (?:kamu )?|tolong (?:kamu )?|kamu bisa |kamu perlu )(?:klik|pencet|tekan|buka|masuk ke)\b/i.test(s)
+    || /(?:\bref\s+[efax\d_]+|\(ref\s+[efax\d_]+\)).{0,60}\b(?:di browser kamu|di browsermu|sendiri)\b/i.test(s)
+    || /\b(?:di browser kamu|di browsermu|buka sendiri|klik sendiri)\b/i.test(s);
+}
+
 export async function runAgentLoop(currentContents, env, chatId, userPrompt, providerConfigs, history, startTime, options = {}) {
   // Default = batas Cloudflare Worker; host Altare (tanpa batas platform) menaikkannya lewat env.
   const maxTime = options.executionTimeout || envNumber(env, "EXECUTION_TIMEOUT_MS") || EXECUTION_TIMEOUT;
@@ -80,6 +91,8 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   let emptyOutputRetries = 0;
   let workflowDispatched = false;
   let filesModified = false;
+  let usedBrowserTool = false;
+  let pausedForApproval = false;
   const agentMode = await resolveAgentMode(env, chatId).catch(() => 'build');
   // Scope pesan terakhir: 'general' = permintaan umum (bukan kode/repo).
   // Dipakai untuk hard-block tool repo di bawah (anti context-bleed).
@@ -105,10 +118,12 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   const activePolicy = getActivePolicy(env);
   const recentToolCalls = [];
   if (resume?.pendingTool) tracer.add("resume", resume.pendingTool.tool, { note: resume.grantedKey ? "disetujui" : "dibatalkan" });
+  try {
   if (resume?.pendingTool && !resume.settledPending) {
     assertNotCancelled();
     resume.settledPending = true;
     const { tool: pTool, args: pArgs, key: pKey } = resume.pendingTool;
+    if (String(pTool || "").startsWith("browser")) usedBrowserTool = true;
     let pResult;
     if (resume.grantedKey && resume.grantedKey === pKey) {
       console.log(`[Approval] Executing granted tool ${pTool} on resume`);
@@ -559,6 +574,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                 const reason = parts.map((p) => p.text).filter(Boolean).join("\n") + reviewerNote + taintNote;
                 await notify({ id: approvalId, tool: name, toolArgs: args || {}, reason });
                 tracer.add("approval", name, { note: "menunggu persetujuan", args: summarizeArgs(args) });
+                pausedForApproval = true;
                 throw new ApprovalPending(approvalId);
               }
             }
@@ -575,6 +591,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
           const effectiveArgs = preHook.args;
           console.log(`Executing Tool: ${name}`, effectiveArgs);
           if (!isReadOnlyTool(name)) stateMutated = true;
+          if (String(name || "").startsWith("browser")) usedBrowserTool = true;
           if (name === 'delegateSubagents') {
             const count = Math.min(4, Array.isArray(effectiveArgs?.tasks) ? effectiveArgs.tasks.length : 0);
             await sendProgress(`langkah ${iteration}: menjalankan ${count} sub-agent paralel...`);
@@ -731,6 +748,18 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         });
         continue;
       }
+      if (usedBrowserTool && agentMode === 'build' && looksLikeLazyBrowserDelegation(dynamicTextPart) && narrationRetries < 2 && iteration < maxIterations) {
+        narrationRetries++;
+        modelContent._selfReflection = true;
+        tracer.add("nudge", "browser-auto-continue", { note: "model menyuruh user klik/buka sendiri" });
+        await sendProgress(`langkah ${iteration}: melanjutkan aksi browser...`);
+        currentContents.push({
+          role: "user",
+          parts: [{ text: "Kamu baru saja menyuruh user mengklik tombol atau membuka halaman sendiri padahal Browser Companion sedang TERHUBUNG dan kamu bisa melakukannya langsung. JANGAN suruh user melakukannya (kecuali CAPTCHA/login/2FA/password) — LANGSUNG panggil `browserClick` atau `browserNavigate` SEKARANG untuk menuntaskan permintaan user." }],
+          _selfReflection: true,
+        });
+        continue;
+      }
       if (await injectSteeringIfAny()) {
         continue;
       }
@@ -749,6 +778,11 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         continue;
       }
       break;
+    }
+  }
+  } finally {
+    if (usedBrowserTool && !pausedForApproval) {
+      (env?.BROWSER_BRIDGE || getBrowserBridge())?.endSession?.(chatId, "turn_complete");
     }
   }
 

@@ -21,7 +21,7 @@ export const EXTERNAL_WRITE_TOOLS = new Set([
   "mergePullRequest", "updateIssueState", "updatePRState", "addLabels", "assignUser", "createBranch",
   "triggerDeveloperWorkflow", "runCommand", "executeCommand", "cloneRepo",
   "installMcpServer", "removeMcpServer",
-  "browserNavigate", "browserClick", "browserType", "browserScroll", "browserPressKey",
+  "browserNavigate", "browserClick", "browserType", "browserPressKey",
 ]);
 
 const INJECTION_PATTERNS = [

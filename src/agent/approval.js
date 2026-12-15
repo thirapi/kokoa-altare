@@ -17,10 +17,8 @@ export const HIGH_RISK_TOOLS = new Set([
   'mergePullRequest',
   'installMcpServer',
   'removeMcpServer',
-  'browserNavigate',
   'browserClick',
   'browserType',
-  'browserScroll',
   'browserPressKey',
 ]);
 
@@ -47,6 +45,7 @@ export function isHighRiskTool(name) {
 // Keputusan akhir: butuh tombol izin atau tidak.
 export function needsApproval(name, args = {}) {
   if (HIGH_RISK_TOOLS.has(name)) return true;
+  if (name === 'browserNavigate') return isDangerousBrowserAction(name, args);
   if (String(name).startsWith("mcp__")) return !isReadOnlyTool(name);
   if (name === 'runCommand' || name === 'executeCommand') return isRiskyCommand(args?.command);
   return false;

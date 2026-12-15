@@ -87,6 +87,7 @@ const BROWSER_KEYWORDS = [
   'browser', 'chrome', 'brave', 'extension', 'ekstensi', 'tab',
   'klik', 'click', 'ketik', 'kursor', 'halaman', 'form',
   'buka situs', 'buka web', 'scroll',
+  'buka ', 'whatsapp', 'wa ', 'twitter', 'x.com', 'obrolan', 'dm ', 'pesan di ', 'buka x', 'cek x',
 ];
 
 const GITHUB_TOOLS = [
@@ -197,7 +198,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch`, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer`. DILARANG meminta atau menyimpan password/kredensial login user ke memory (`remember`) — gunakan OAuth browser atau placeholder env `${ENV_VAR}`.",
     "- EKSEKUSI TUNTAS DALAM 1 GILIRAN: JANGAN pernah berhenti dengan kalimat janji seperti 'coba aku cek dulu', 'tunggu ya', atau 'aku lihat isi kelasnya' tanpa memanggil tool-nya di respons yang sama. Jika masih butuh tool lanjutan, LANGSUNG panggil sekarang sampai tuntas.",
     "- Tugas proaktif terjadwal / morning briefing / monitor berkala (mis. cek jadwal tiap pagi, pantau presensi online tiap 20 menit, cek deadline Kulino) -> pakai `createRoutine` / `listRoutines` / `toggleRoutine` / `deleteRoutine` (pakai `silentIfOk: true` untuk monitor berkala agar tidak spam saat kosong).",
-    "- Kontrol browser Chrome/Brave user (buka tab, klik tombol, isi form dengan kursor animasi) -> cek `browserStatus` / `browserListTabs` / `browserReadPage` dulu untuk melihat elemen (`[e*]`, `[f*_e*]`, `[ax*]`), atau pakai `browserScreenshot` bila DOM tampak kosong/kurang (mis. panel chat / iframe / canvas). Lalu gunakan `browserNavigate` / `browserClick` (pakai `ref` atau koordinat `x, y`) / `browserType` / `browserScroll` / `browserPressKey`. JANGAN pernah coba bypass CAPTCHA/2FA — berhenti dan minta user menyelesaikannya di browser.",
+    "- Kontrol browser Chrome/Brave user (buka tab, klik tombol, isi form dengan kursor animasi) -> aktif otomatis untuk perintah biasa saat extension terhubung (user tidak perlu mengetik `/browser`). Cek `browserStatus` / `browserListTabs` / `browserReadPage` dulu untuk melihat elemen (`[e*]`, `[f*_e*]`, `[ax*]`), atau pakai `browserScreenshot` bila DOM tampak kosong/kurang (mis. panel chat / iframe / canvas). Lalu LANGSUNG panggil `browserNavigate` / `browserClick` (pakai `ref` atau koordinat `x, y`) / `browserType` / `browserScroll` / `browserPressKey` sendiri — JANGAN PERNAH menyuruh user klik tombol atau buka URL sendiri jika kamu sudah melihat ref/URL-nya! Hanya berhenti minta bantuan user untuk CAPTCHA, login/2FA, atau password.",
   ];
   if (isGeneralScope) return common.join("\n");
   return [
@@ -237,7 +238,7 @@ export function buildBrowserStatusBlock(env, chatId) {
   const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
   const st = bridge?.getStatus?.(chatId);
   if (!st?.connected) return null;
-  return `[Status Browser Companion LIVE: ${st.browser || "Chrome/Brave"} TERHUBUNG — gunakan browserReadPage (mendukung frame/Shadow DOM/AXTree: [e*], [f*_e*], [ax*]). Jika teks/daftar tetap tidak lengkap atau perlu verifikasi visual (seperti X Chat / canvas / modal), langsung panggil browserScreenshot untuk melihat layarnya dan klik lewat ref atau koordinat (x,y). Jika captchaDetected=true, BERHENTI dan minta user selesaikan CAPTCHA langsung di browser. Setelah browserType(..., pressEnter: true) di chat/form, periksa field inputAfter — jika teks masih tersisa, klik tombol Kirim sebelum melapor terkirim.]`;
+  return `[Status Browser Companion LIVE: ${st.browser || "Chrome/Brave"} TERHUBUNG — gunakan browserReadPage (mendukung frame/Shadow DOM/AXTree: [e*], [f*_e*], [ax*]). Jika teks/daftar tetap tidak lengkap atau perlu verifikasi visual (seperti X Chat / canvas / modal), langsung panggil browserScreenshot untuk melihat layarnya dan klik lewat ref atau koordinat (x,y). JANGAN PERNAH menyuruh user klik tombol atau buka URL sendiri bila ref/URL sudah kamu lihat (mis. e6 atau x.com/i/chat) — langsung panggil browserClick/browserNavigate sendiri sekarang! JANGAN mengulang kegagalan lama dari history — selalu verifikasi kondisi tab saat ini. Jika captchaDetected=true atau butuh login/2FA/password, BERHENTI dan minta user selesaikan di browser. Setelah browserType(..., pressEnter: true) di chat/form, periksa field inputAfter — jika teks masih tersisa, klik tombol Kirim sebelum melapor terkirim.]`;
 }
 
 export async function buildSystemMessage(env, chatId, scope = 'continue', skillsBlock = '') {
@@ -600,7 +601,7 @@ export async function fetchGroqGenerate(model, key, contents, env, chatId) {
   const systemMessage = await buildSystemMessage(env, chatId, scope, skillsBlock);
   const messages = convertContentsToMessages(contents);
 
-  let tools = selectTools(userText, recentUserTexts(contents, 4));
+  let tools = selectTools(userText, recentUserTexts(contents, 4), { chatId });
   // Mode umum: sembunyikan tool repo/file agar model tidak nyasar ke repo aktif
   if (scope === 'general') {
     tools = tools.filter(tool => !isRepoTool(tool.function.name));

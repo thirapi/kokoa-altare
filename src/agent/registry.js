@@ -5,7 +5,7 @@ const READ_ONLY_TOOLS = new Set([
   'checkWorkflowStatus', 'webSearch', 'webFetch', 'imageSearch', 'songSearch', 'youtubeSearch', 'freeMusicSearch', 'youtubeMp3', 'inspectTelegramUser',
   'getTaskPlan', 'recall', 'recallAll', 'searchMemory',
   'getReminders', 'getTrelloBoard', 'getTrelloLists', 'listMcpServers', 'listRoutines',
-  'browserStatus', 'browserListTabs', 'browserReadPage', 'browserScreenshot',
+  'browserStatus', 'browserListTabs', 'browserReadPage', 'browserScreenshot', 'browserScroll',
 ]);
 
 const ALL_TOOLS_MAP = new Map();

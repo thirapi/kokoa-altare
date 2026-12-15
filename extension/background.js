@@ -221,6 +221,26 @@ async function ensureContentScript(tabId, allFrames = false) {
 // (2) input berstatus isTrusted: true (klik, ketik, Enter, scroll wheel), dan (3) screenshot CDP.
 const attachedTabs = new Set();
 const cdpAxMap = new Map();
+let debuggerIdleTimer = null;
+
+function clearDebuggerIdleTimer() {
+  if (debuggerIdleTimer) {
+    clearTimeout(debuggerIdleTimer);
+    debuggerIdleTimer = null;
+  }
+}
+
+function scheduleDebuggerIdleDetach(delayMs = 25000, { clearOverlay = false } = {}) {
+  clearDebuggerIdleTimer();
+  debuggerIdleTimer = setTimeout(() => {
+    debuggerIdleTimer = null;
+    if (clearOverlay) {
+      clearAllOverlays().catch(() => {});
+    } else {
+      detachAllDebuggers().catch(() => {});
+    }
+  }, delayMs);
+}
 
 if (chrome.debugger?.onDetach) {
   chrome.debugger.onDetach.addListener((source) => {
@@ -232,6 +252,7 @@ if (chrome.debugger?.onDetach) {
 }
 
 async function ensureDebugger(tabId) {
+  clearDebuggerIdleTimer();
   if (!chrome.debugger?.attach) return false;
   if (attachedTabs.has(tabId)) return true;
   try {
@@ -251,6 +272,7 @@ async function cdpSend(tabId, method, params = {}) {
 }
 
 async function detachAllDebuggers() {
+  clearDebuggerIdleTimer();
   if (!chrome.debugger?.detach) return;
   for (const tabId of [...attachedTabs]) {
     attachedTabs.delete(tabId);
@@ -779,6 +801,7 @@ async function postJson(url, token, body) {
 async function handleIncomingCommand(payload, cfg) {
   const { id, action, params } = payload || {};
   if (!id || !action) return;
+  clearDebuggerIdleTimer();
   try {
     const result = await executeCommand(action, params || {}, cfg);
     await postJson(`${cfg.serverUrl}/api/browser/result`, cfg.token, { id, ok: true, result });
@@ -788,6 +811,10 @@ async function handleIncomingCommand(payload, cfg) {
       ok: false,
       error: err?.message || String(err),
     }).catch(() => {});
+  } finally {
+    if (attachedTabs.size > 0) {
+      scheduleDebuggerIdleDetach(25000, { clearOverlay: false });
+    }
   }
 }
 
@@ -872,6 +899,8 @@ async function connectStream() {
                 clearApprovalOverlays(parsed?.approvalId || "");
               } else if (eventName === "abort") {
                 clearAllOverlays();
+              } else if (eventName === "session_end") {
+                scheduleDebuggerIdleDetach(1500, { clearOverlay: true });
               }
             } catch (_) {}
           }

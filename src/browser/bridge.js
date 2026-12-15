@@ -223,6 +223,13 @@ export function createBrowserBridge() {
     conn?.sendEvent?.("abort", { reason, ts: Date.now() });
   }
 
+  function endSession(chatId, reason = "turn_complete") {
+    const cid = String(chatId || "");
+    const conn = connections.get(cid);
+    if (!conn) return false;
+    return conn.sendEvent("session_end", { reason, ts: Date.now() });
+  }
+
   function sendApprovalRequest(chatId, payload = {}) {
     const cid = String(chatId || "");
     const conn = connections.get(cid);
@@ -269,6 +276,7 @@ export function createBrowserBridge() {
     dispatchCommand,
     submitResult,
     abortSession,
+    endSession,
     sendApprovalRequest,
     clearApprovalRequest,
     disconnect,

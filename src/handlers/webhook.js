@@ -488,7 +488,11 @@ export async function handleWebhook(request, env, ctx) {
       return new Response("OK", { status: 200 });
     }
 
-    if (normalizedText === "/browser" || normalizedText.startsWith("/browser ")) {
+    const browserSub = normalizedText.startsWith("/browser ")
+      ? normalizedText.slice(9).trim().split(/\s+/)[0]?.toLowerCase()
+      : "";
+    const BROWSER_SUBS = new Set(["", "status", "pair", "auto", "lock", "stop", "revoke", "help"]);
+    if (normalizedText === "/browser" || (normalizedText.startsWith("/browser ") && BROWSER_SUBS.has(browserSub))) {
       ctx.waitUntil((async () => {
         await markUpdateSeen(env, chatId, updateId);
         const escHtml = (s) => String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
