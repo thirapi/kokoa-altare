@@ -176,6 +176,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Repo ringan (kenal repo, baca 1-3 file, review PR, buat issue, edit 1-2 file kecil) -> mulai dari `getRepoOverview`, lalu `getFileContent` / `getPRDiff` / `createBranch` / `createOrUpdateFile` / `createPullRequest`.",
     "- Investigasi paralel (baca banyak area repo, audit review, atau gabungan riset + kode tanpa mengubah file) -> `delegateSubagents` (`explorer`/`reviewer`/`researcher`/`analyst`, maks 4 worker).",
     "- Repo kompleks (fitur baru, refactor multi-file, pasang deps, jalankan lint/typecheck/test, atau analisis menyeluruh) -> langsung delegasikan via `triggerDeveloperWorkflow` (mode `code` / `analysis`).",
+    "- Revisi PR yang sudah terbuka (perbaiki catatan review / komentar PR) -> JANGAN buat branch baru; langsung delegasikan via `triggerDeveloperWorkflow` (mode `code`) dengan `pr_number` (dan `branch` bila diketahui) agar runner checkout branch PR tersebut, jalankan test, dan push ke PR yang sama.",
     "- Kalau nama repo atau preferensi penting belum disebut, cek `recallAll` dulu sebelum bertanya 1x secara singkat.",
   ].join("\n");
 }

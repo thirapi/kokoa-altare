@@ -18,6 +18,7 @@ export const SKILLS = [
       "2. analisis: bug/logic error, security issue, readability, missing tests.\n" +
       "3. output singkat terstruktur: ringkasan perubahan, temuan (kritis/saran), verdict (approve/request changes).\n" +
       "4. kalo butuh konteks file lain yg banyak, delegasikan via `triggerDeveloperWorkflow` mode analysis.\n" +
+      "5. jika user kemudian meminta memperbaiki catatan review pada PR itu, langsung delegasikan via `triggerDeveloperWorkflow` mode `code` dengan `pr_number` (dan `branch` bila diketahui) tanpa bikin branch baru.\n" +
       "tetap lowercase, tanpa kata formal.",
   },
   {
