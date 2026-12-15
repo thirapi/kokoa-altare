@@ -78,15 +78,110 @@ function isUrlBlocked(rawUrl, blockedDomains = DEFAULT_BLOCKED_DOMAINS) {
   return null;
 }
 
+// ---- Tab kerja agen -------------------------------------------------------------------------
+// Seperti manusia (dan Playwright MCP Bridge): agen bekerja di tab miliknya sendiri, dikelompokkan
+// di tab group "Cocoa". Tab yang sedang kamu pakai (mis. Telegram Web) tidak pernah di-navigate
+// kecuali tabId-nya disebut eksplisit.
+const AGENT_GROUP_TITLE = "Cocoa";
+let agentCache = null; // { tabId, groupId, owned }
+let lastOpenedByAgent = null; // tab baru yang dibuka dari tab tempat agen sedang beraksi (target=_blank, window.open)
+let actionTabId = null;
+
+async function loadAgent() {
+  if (agentCache) return agentCache;
+  const st = await chrome.storage.session.get(["agentTabId", "agentGroupId", "agentOwned"]);
+  agentCache = { tabId: st.agentTabId ?? null, groupId: st.agentGroupId ?? null, owned: st.agentOwned === true };
+  return agentCache;
+}
+
+async function saveAgent(patch) {
+  const cur = await loadAgent();
+  agentCache = { ...cur, ...patch };
+  await chrome.storage.session.set({
+    agentTabId: agentCache.tabId,
+    agentGroupId: agentCache.groupId,
+    agentOwned: agentCache.owned,
+  });
+}
+
+async function getAgentTab() {
+  const ag = await loadAgent();
+  if (ag.tabId == null) return null;
+  try {
+    return await chrome.tabs.get(ag.tabId);
+  } catch (_) {
+    await saveAgent({ tabId: null, owned: false });
+    return null;
+  }
+}
+
+async function addToAgentGroup(tabId) {
+  if (!chrome.tabGroups) return;
+  const ag = await loadAgent();
+  try {
+    if (ag.groupId != null) {
+      try {
+        await chrome.tabGroups.get(ag.groupId);
+        await chrome.tabs.group({ tabIds: [tabId], groupId: ag.groupId });
+        return;
+      } catch (_) { /* grup sudah ditutup: buat baru */ }
+    }
+    const groupId = await chrome.tabs.group({ tabIds: [tabId] });
+    await chrome.tabGroups.update(groupId, { title: AGENT_GROUP_TITLE, color: "orange", collapsed: false });
+    await saveAgent({ groupId });
+  } catch (_) { /* tab group opsional, mis. di browser yang tidak mendukung */ }
+}
+
+async function adoptAgentTab(tabId, { owned }) {
+  await saveAgent({ tabId, owned });
+  if (owned) await addToAgentGroup(tabId);
+}
+
+async function openAgentTab(url, openerTabId) {
+  const tab = await chrome.tabs.create({
+    url,
+    active: true,
+    ...(openerTabId != null ? { openerTabId } : {}),
+  });
+  await adoptAgentTab(tab.id, { owned: true });
+  return tab;
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  const watched = actionTabId ?? agentCache?.tabId;
+  if (watched != null && tab.openerTabId === watched) {
+    lastOpenedByAgent = tab.id;
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (agentCache?.tabId === tabId) saveAgent({ tabId: null, owned: false }).catch(() => {});
+});
+
+// Tab untuk aksi baca/klik/ketik: tabId eksplisit > tab kerja agen > tab aktif (hanya kalau
+// agen belum punya tab, mis. "klik tombol X di halaman yang sedang kubuka").
 async function resolveTargetTab(tabId) {
   if (tabId !== undefined && tabId !== null) {
-    return await chrome.tabs.get(Number(tabId));
+    const tab = await chrome.tabs.get(Number(tabId));
+    const ag = await loadAgent();
+    await adoptAgentTab(tab.id, { owned: ag.tabId === tab.id && ag.owned });
+    return tab;
   }
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const agentTab = await getAgentTab();
+  if (agentTab) return agentTab;
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (tabs[0]) return tabs[0];
   const anyActive = await chrome.tabs.query({ active: true });
   if (anyActive[0]) return anyActive[0];
   throw new Error("Tidak ada tab browser yang aktif.");
+}
+
+async function focusTab(tab) {
+  if (!tab?.id) return;
+  try {
+    if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+  } catch (_) {}
 }
 
 async function ensureContentScript(tabId) {
@@ -115,6 +210,10 @@ function waitTabComplete(tabId, timeoutMs = 15000) {
     };
     const timer = setTimeout(finish, timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    // Kalau tab sudah "complete" (mis. navigasi selesai sebelum listener terpasang), jangan tunggu timeout.
+    setTimeout(() => {
+      chrome.tabs.get(tabId).then((t) => { if (t?.status === "complete") finish(); }).catch(finish);
+    }, 150);
   });
 }
 
@@ -158,6 +257,7 @@ async function executeCommand(action, params = {}, cfg) {
   }
 
   if (action === "list_tabs") {
+    await getAgentTab();
     const tabs = await chrome.tabs.query({});
     return {
       tabs: tabs.map((t) => ({
@@ -165,6 +265,7 @@ async function executeCommand(action, params = {}, cfg) {
         title: String(t.title || "").slice(0, 120),
         url: t.url || "",
         active: Boolean(t.active),
+        ...(agentCache?.tabId === t.id ? { agentTab: true } : {}),
       })),
     };
   }
@@ -173,39 +274,91 @@ async function executeCommand(action, params = {}, cfg) {
     const blocked = isUrlBlocked(params.url, cfg.blockedDomains);
     if (blocked) throw new Error(blocked);
     let tab;
-    if (params.newTab) {
-      tab = await chrome.tabs.create({ url: params.url, active: true });
+    const agentTab = await getAgentTab();
+    if (params.tabId !== undefined && params.tabId !== null) {
+      // tabId eksplisit: user/agen memang memilih tab itu.
+      tab = await chrome.tabs.update(Number(params.tabId), { url: params.url, active: true });
+      await adoptAgentTab(tab.id, { owned: agentTab?.id === tab.id && agentCache?.owned === true });
+    } else if (!params.newTab && agentTab && agentCache?.owned) {
+      // Lanjut di tab kerja agen sendiri, seperti mengetik URL baru di address bar tab yang sama.
+      tab = await chrome.tabs.update(agentTab.id, { url: params.url, active: true });
     } else {
-      const target = await resolveTargetTab(params.tabId);
-      tab = await chrome.tabs.update(target.id, { url: params.url, active: true });
+      // Tugas baru: buka tab baru, tab yang sedang kamu pakai tidak disentuh.
+      tab = await openAgentTab(params.url);
     }
-    await waitTabComplete(tab.id, 15000);
-    await new Promise((r) => setTimeout(r, 350));
-    const updated = await chrome.tabs.get(tab.id);
-    const blockedAfter = isUrlBlocked(updated.url, cfg.blockedDomains);
-    if (blockedAfter) throw new Error(blockedAfter);
-    await ensureContentScript(updated.id);
-    const navRes = await chrome.tabs.sendMessage(updated.id, {
-      type: "COCOA_CMD",
-      action: "read_page",
-      params: { statusText: "Membaca halaman..." },
-    });
-    if (navRes?.__cocoaError) throw new Error(navRes.__cocoaError);
-    return navRes;
+    await focusTab(tab);
+    return await readAfterLoad(tab.id, cfg, { openedNewTab: tab.id !== agentTab?.id });
   }
 
   const tab = await resolveTargetTab(params.tabId);
   const blocked = isUrlBlocked(tab.url, cfg.blockedDomains);
   if (blocked) throw new Error(blocked);
 
+  const mayNavigate = action === "click" || action === "press_key" || (action === "type" && params.pressEnter);
+  if (action !== "read_page") await focusTab(tab);
   await ensureContentScript(tab.id);
-  const res = await chrome.tabs.sendMessage(tab.id, {
-    type: "COCOA_CMD",
-    action,
-    params,
-  });
+  lastOpenedByAgent = null;
+  actionTabId = tab.id;
+
+  let res;
+  try {
+    res = await chrome.tabs.sendMessage(tab.id, { type: "COCOA_CMD", action, params });
+  } catch (err) {
+    // Halaman pindah di tengah aksi (klik link biasa / submit form): port pesan tertutup. Itu bukan gagal.
+    if (mayNavigate && /port closed|Receiving end does not exist|back\/forward cache|message channel/i.test(err?.message || "")) {
+      return await readAfterLoad(tab.id, cfg, { navigated: true, afterAction: action });
+    }
+    throw err;
+  }
   if (res?.__cocoaError) throw new Error(res.__cocoaError);
+
+  // Link target=_blank: buka sendiri di tab baru (event sintetis kena popup blocker), lalu pindah ke sana.
+  if (res?.openInNewTab) {
+    const blockedNew = isUrlBlocked(res.openInNewTab, cfg.blockedDomains);
+    if (blockedNew) throw new Error(blockedNew);
+    const newTab = await openAgentTab(res.openInNewTab, tab.id);
+    return await readAfterLoad(newTab.id, cfg, { clicked: res.clicked, openedNewTab: true });
+  }
+
+  if (mayNavigate) {
+    // Klik bisa membuka tab baru (window.open / target=_blank dari script) atau memulai navigasi.
+    await new Promise((r) => setTimeout(r, 500));
+    if (lastOpenedByAgent != null) {
+      const newId = lastOpenedByAgent;
+      lastOpenedByAgent = null;
+      await adoptAgentTab(newId, { owned: true });
+      const newTab = await chrome.tabs.get(newId);
+      await focusTab(newTab);
+      return await readAfterLoad(newId, cfg, { ...pickActionInfo(res), openedNewTab: true });
+    }
+    const now = await chrome.tabs.get(tab.id).catch(() => null);
+    if (now && (now.status === "loading" || (now.url && now.url !== tab.url))) {
+      return await readAfterLoad(tab.id, cfg, { ...pickActionInfo(res), navigated: true });
+    }
+  }
   return res;
+}
+
+function pickActionInfo(res) {
+  const out = {};
+  for (const k of ["clicked", "typed", "pressed", "warning"]) if (res?.[k] !== undefined) out[k] = res[k];
+  return out;
+}
+
+async function readAfterLoad(tabId, cfg, extra = {}) {
+  await waitTabComplete(tabId, 15000);
+  await new Promise((r) => setTimeout(r, 350));
+  const updated = await chrome.tabs.get(tabId);
+  const blockedAfter = isUrlBlocked(updated.url, cfg.blockedDomains);
+  if (blockedAfter) throw new Error(blockedAfter);
+  await ensureContentScript(updated.id);
+  const snap = await chrome.tabs.sendMessage(updated.id, {
+    type: "COCOA_CMD",
+    action: "read_page",
+    params: { statusText: "Membaca halaman..." },
+  });
+  if (snap?.__cocoaError) throw new Error(snap.__cocoaError);
+  return { ...extra, tabId: updated.id, ...snap };
 }
 
 async function postJson(url, token, body) {

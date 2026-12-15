@@ -5,6 +5,7 @@
   "description": "Kontrol browser Chrome/Brave langsung dari Telegram Cocoa dengan kursor animasi, DOM snapshot, dan tombol Stop instan.",
   "permissions": [
     "tabs",
+    "tabGroups",
     "activeTab",
     "scripting",
     "storage",

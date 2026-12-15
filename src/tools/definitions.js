@@ -881,7 +881,7 @@ export const githubTools = [
       },
       {
         name: "browserListTabs",
-        description: "Melihat daftar tab yang terbuka di browser Chrome/Brave user beserta id, title, url, dan tab aktif.",
+        description: "Melihat daftar tab yang terbuka di browser Chrome/Brave user beserta id, title, url, tab aktif, dan agentTab (tab kerja Cocoa).",
         parameters: {
           type: "OBJECT",
           properties: {},
@@ -894,27 +894,27 @@ export const githubTools = [
         parameters: {
           type: "OBJECT",
           properties: {
-            tabId: { type: "NUMBER", description: "Opsional: ID tab target (default: tab aktif saat ini)." },
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target (default: tab kerja Cocoa; kalau belum ada, tab yang sedang dibuka user)." },
           },
           required: [],
         },
       },
       {
         name: "browserNavigate",
-        description: "Membuka URL http/https di tab browser Chrome/Brave user (bisa di tab baru atau tab aktif).",
+        description: "Membuka URL http/https seperti manusia: tugas baru dibuka di tab baru (grup \"Cocoa\"), navigasi berikutnya lanjut di tab kerja Cocoa itu. Tab yang sedang dipakai user (mis. Telegram) tidak pernah ditimpa kecuali tabId-nya disebut. Untuk membuka hasil pencarian/link di halaman, pakai browserClick, bukan browserNavigate.",
         parameters: {
           type: "OBJECT",
           properties: {
             url: { type: "STRING", description: "URL http:// atau https:// tujuan." },
             tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
-            newTab: { type: "BOOLEAN", description: "Set true untuk membuka di tab baru." },
+            newTab: { type: "BOOLEAN", description: "Set true untuk memaksa tab baru walau tab kerja Cocoa sudah ada." },
           },
           required: ["url"],
         },
       },
       {
         name: "browserClick",
-        description: "Menggerakkan kursor animasi Cocoa dan mengklik elemen [eN] pada halaman browser Chrome/Brave.",
+        description: "Menggerakkan kursor animasi Cocoa dan mengklik elemen [eN] di tab kerja Cocoa. Kalau link membuka tab baru, Cocoa otomatis pindah ke tab itu; hasilnya berisi snapshot halaman terbaru (openedNewTab/navigated).",
         parameters: {
           type: "OBJECT",
           properties: {

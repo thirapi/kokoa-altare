@@ -43,6 +43,11 @@
           --line: rgba(31, 26, 23, 0.12);
           --cocoa: #8a4b2a;
           --cocoa-wash: rgba(138, 75, 42, 0.08);
+          /* Glow pakai karamel yang lebih terang dari --cocoa supaya terbaca di halaman terang maupun gelap. */
+          --glow: 214, 128, 66;
+          /* Kursor pastel peach: isi terang + garis tepi gelap supaya tetap terbaca di halaman putih. */
+          --cursor-fill: #ffcfae;
+          --cursor-edge: #4a3326;
           --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
           font: 400 13px/1.45 var(--font);
           color: var(--ink);
@@ -50,31 +55,34 @@
         }
         .frame {
           position: fixed; inset: 0; pointer-events: none;
-          box-shadow: inset 0 0 0 2px var(--cocoa), inset 0 0 14px rgba(138, 75, 42, 0.12);
+          box-shadow:
+            inset 0 0 0 2px rgb(var(--glow)),
+            inset 0 0 0 3px rgba(31, 26, 23, 0.18);
         }
         @keyframes cocoaBreathe {
-          0%, 100% { opacity: 0.45; }
+          0%, 100% { opacity: 0.6; }
           50% { opacity: 1; }
         }
         .frame-glow {
           position: fixed; inset: 0; pointer-events: none;
           box-shadow:
-            inset 0 0 20px 2px rgba(138, 75, 42, 0.24),
-            inset 0 0 44px rgba(138, 75, 42, 0.10);
-          opacity: 0;
+            inset 0 0 14px 4px rgba(var(--glow), 0.75),
+            inset 0 0 48px 12px rgba(var(--glow), 0.40),
+            inset 0 0 120px 24px rgba(var(--glow), 0.18);
+          opacity: 0.7;
           transition: opacity 260ms ease;
           will-change: opacity;
         }
         .root[data-busy="true"] .frame-glow {
-          opacity: 0.75;
-          animation: cocoaBreathe 3.4s ease-in-out infinite;
+          opacity: 1;
+          animation: cocoaBreathe 2.6s ease-in-out infinite;
         }
         .pill {
           position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
           display: inline-flex; align-items: center; gap: 12px;
           height: 36px; padding: 0 4px 0 14px; border-radius: 999px;
           background: var(--ink); color: #f5f1ee;
-          box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(31, 26, 23, 0.22);
+          box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 24px rgba(31, 26, 23, 0.28);
           font: 500 13px/1 var(--font);
           max-width: calc(100vw - 32px);
           pointer-events: auto;
@@ -104,10 +112,10 @@
         .cursor-tag {
           margin: 20px 0 0 -6px;
           padding: 3px 8px; border-radius: 6px;
-          background: var(--cocoa); color: #fff;
-          font: 500 12px/1.2 var(--font);
+          background: var(--cursor-fill); color: var(--cursor-edge);
+          font: 600 12px/1.2 var(--font);
           white-space: nowrap;
-          box-shadow: 0 2px 6px rgba(31, 26, 23, 0.18);
+          box-shadow: 0 0 0 1px rgba(74, 51, 38, 0.28), 0 2px 6px rgba(31, 26, 23, 0.18);
         }
         .highlight-box {
           position: fixed; pointer-events: none; border-radius: 6px;
@@ -157,7 +165,7 @@
         @media (prefers-reduced-motion: reduce) {
           .cursor, .cursor-press, .highlight-box, .frame-glow { transition: none; }
           .ripple.active { animation: none; }
-          .root[data-busy="true"] .frame-glow { animation: none; opacity: 0.7; }
+          .root[data-busy="true"] .frame-glow { animation: none; opacity: 0.9; }
         }
       </style>
       <div class="root">
@@ -168,7 +176,7 @@
         <div class="cursor" aria-hidden="true">
           <div class="cursor-press">
             <svg width="26" height="26" viewBox="0 0 22 22" fill="none">
-              <path d="M3 2.5 18 9.4 11.2 11.6 8.9 18.5Z" fill="#1f1a17" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M3 2.5 18 9.4 11.2 11.6 8.9 18.5Z" fill="var(--cursor-fill)" stroke="var(--cursor-edge)" stroke-width="1.5" stroke-linejoin="round"/>
             </svg>
             <div class="cursor-tag">Cocoa</div>
           </div>
@@ -246,6 +254,7 @@
       overlayState.host.remove();
     }
     overlayState = null;
+    highlightTarget = null;
   }
 
   function setBusy(busy) {
@@ -266,30 +275,189 @@
     }
   }
 
-  function highlightElement(el) {
-    const ov = ensureOverlay();
-    const r = el.getBoundingClientRect();
-    ov.highlight.style.left = `${Math.max(0, r.left - 3)}px`;
-    ov.highlight.style.top = `${Math.max(0, r.top - 3)}px`;
-    ov.highlight.style.width = `${r.width + 6}px`;
-    ov.highlight.style.height = `${r.height + 6}px`;
-    ov.highlight.style.opacity = "1";
-    return r;
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let highlightTarget = null;
+
+  // Ambil kotak yang benar-benar terlihat: link yang terpotong ke 2 baris punya beberapa client rect,
+  // dan titik tengah bounding box-nya bisa jatuh di ruang kosong.
+  function visibleRect(el) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let best = null;
+    let bestArea = 0;
+    for (const r of el.getClientRects()) {
+      const left = Math.max(0, r.left);
+      const top = Math.max(0, r.top);
+      const right = Math.min(vw, r.right);
+      const bottom = Math.min(vh, r.bottom);
+      const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+      if (area > bestArea) {
+        bestArea = area;
+        best = { left, top, right, bottom, width: right - left, height: bottom - top };
+      }
+    }
+    return best;
   }
 
+  function positionHighlight(rect) {
+    const ov = ensureOverlay();
+    if (!rect) {
+      ov.highlight.style.opacity = "0";
+      return;
+    }
+    ov.highlight.style.left = `${Math.round(rect.left - 3)}px`;
+    ov.highlight.style.top = `${Math.round(rect.top - 3)}px`;
+    ov.highlight.style.width = `${Math.round(rect.width + 6)}px`;
+    ov.highlight.style.height = `${Math.round(rect.height + 6)}px`;
+    ov.highlight.style.opacity = "1";
+  }
+
+  // Kotak sorot ikut bergerak kalau halaman di-scroll/di-resize setelah elemen disorot.
+  function syncHighlight() {
+    if (!overlayState || !highlightTarget) return;
+    if (!highlightTarget.isConnected) {
+      highlightTarget = null;
+      positionHighlight(null);
+      return;
+    }
+    positionHighlight(visibleRect(highlightTarget));
+  }
+  window.addEventListener("scroll", () => requestAnimationFrame(syncHighlight), { capture: true, passive: true });
+  window.addEventListener("resize", () => requestAnimationFrame(syncHighlight), { passive: true });
+
+  function highlightElement(el) {
+    highlightTarget = el;
+    const rect = visibleRect(el) || el.getBoundingClientRect();
+    positionHighlight(rect);
+    return rect;
+  }
+
+  // Tunggu sampai posisi elemen tidak berubah di 2 frame berturut-turut (scroll halus / animasi selesai).
+  async function waitStable(el, timeoutMs = 1500) {
+    const t0 = performance.now();
+    let prev = null;
+    let same = 0;
+    while (performance.now() - t0 < timeoutMs) {
+      await nextFrame();
+      const r = el.getBoundingClientRect();
+      const key = `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`;
+      same = key === prev ? same + 1 : 0;
+      prev = key;
+      if (same >= 2) return true;
+    }
+    return false;
+  }
+
+  function deepElementFromPoint(x, y) {
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot && hit !== overlayState?.host) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  }
+
+  function hitsTarget(el, hit) {
+    if (!hit) return false;
+    if (hit === el || el.contains(hit)) return true;
+    // <label for=..> atau label yang membungkus input: klik di label = klik di input.
+    const label = hit.closest?.("label");
+    if (label && (label.control === el || label.contains(el))) return true;
+    return false;
+  }
+
+  // Cari titik di dalam elemen yang benar-benar menerima klik (tidak tertutup header sticky, modal, dll).
+  function findClickPoint(el) {
+    const rect = visibleRect(el);
+    if (!rect || rect.width < 1 || rect.height < 1) return null;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const candidates = [[cx, cy]];
+    for (const fy of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+      for (const fx of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+        candidates.push([rect.left + rect.width * fx, rect.top + rect.height * fy]);
+      }
+    }
+    for (const [px, py] of candidates) {
+      const x = Math.round(px);
+      const y = Math.round(py);
+      const hit = deepElementFromPoint(x, y);
+      if (hitsTarget(el, hit)) return { x, y, rect, hit };
+    }
+    return { x: Math.round(cx), y: Math.round(cy), rect, hit: deepElementFromPoint(Math.round(cx), Math.round(cy)), covered: true };
+  }
+
+  function shortDescribe(node) {
+    if (!node || node.nodeType !== 1) return "elemen lain";
+    const tag = node.tagName.toLowerCase();
+    const id = node.id ? `#${node.id}` : "";
+    const cls = typeof node.className === "string" && node.className.trim()
+      ? `.${node.className.trim().split(/\s+/).slice(0, 2).join(".")}`
+      : "";
+    const text = (node.innerText || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    return `${tag}${id}${cls}${text ? ` "${text}"` : ""}`;
+  }
+
+  // Playwright-style actionability: scroll -> stabil -> hit-test (retry sebentar kalau tertutup) -> gerakkan kursor.
   async function glideCursorTo(el, statusMsg) {
-    el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
-    await new Promise((r) => setTimeout(r, 220));
     const ov = ensureOverlay();
     showStatus(statusMsg, 12000);
-    const rect = highlightElement(el);
-    const x = Math.round(rect.left + rect.width / 2);
-    const y = Math.round(rect.top + rect.height / 2);
+    const r0 = el.getBoundingClientRect();
+    const inView = r0.top >= 0 && r0.left >= 0 && r0.bottom <= window.innerHeight && r0.right <= window.innerWidth;
+    if (!inView) el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+    await waitStable(el);
+
+    let point = findClickPoint(el);
+    const t0 = performance.now();
+    while (point?.covered && performance.now() - t0 < 1200) {
+      await sleep(150);
+      await waitStable(el, 600);
+      point = findClickPoint(el);
+    }
+    if (!point) throw new Error("Elemen tidak terlihat di layar (ukuran 0 atau di luar viewport).");
+
+    highlightElement(el);
+    const { x, y } = point;
     lastCursorPos = { x, y };
     ov.cursor.style.opacity = "1";
     ov.cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    await new Promise((r) => setTimeout(r, 440));
-    return { x, y, rect };
+    await sleep(prefersReducedMotion() ? 60 : 540);
+    // Posisi bisa bergeser selama kursor bergerak (lazy load, iklan muncul): ukur ulang sekali.
+    const again = findClickPoint(el);
+    if (again && !again.covered && (Math.abs(again.x - x) > 4 || Math.abs(again.y - y) > 4)) {
+      highlightElement(el);
+      lastCursorPos = { x: again.x, y: again.y };
+      ov.cursor.style.transform = `translate3d(${again.x}px, ${again.y}px, 0)`;
+      await sleep(prefersReducedMotion() ? 30 : 240);
+      return { x: again.x, y: again.y, rect: again.rect, hit: again.hit };
+    }
+    return {
+      x, y, rect: point.rect, hit: point.hit,
+      ...(point.covered ? { coveredBy: shortDescribe(point.hit) } : {}),
+    };
+  }
+
+  function prefersReducedMotion() {
+    return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+  }
+
+  // Urutan event seperti mouse asli: move -> down -> focus -> up -> click, di elemen paling atas pada titik itu.
+  function dispatchHumanClick(el, x, y, hit) {
+    const target = hitsTarget(el, hit) ? hit : el;
+    const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, button: 0 };
+    const ptr = { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    target.dispatchEvent(new PointerEvent("pointerover", ptr));
+    target.dispatchEvent(new MouseEvent("mouseover", base));
+    target.dispatchEvent(new PointerEvent("pointermove", ptr));
+    target.dispatchEvent(new MouseEvent("mousemove", base));
+    target.dispatchEvent(new PointerEvent("pointerdown", { ...ptr, buttons: 1 }));
+    const downOk = target.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1, detail: 1 }));
+    if (downOk) (el.matches?.("input,textarea,select,[contenteditable='true'],button,a[href]") ? el : target).focus?.({ preventScroll: true });
+    target.dispatchEvent(new PointerEvent("pointerup", ptr));
+    target.dispatchEvent(new MouseEvent("mouseup", { ...base, detail: 1 }));
+    target.dispatchEvent(new MouseEvent("click", { ...base, detail: 1 }));
   }
 
   async function playRipple(x, y) {
@@ -461,16 +629,24 @@
       showStatus(`Mengklik: ${label}`, 12000);
       setBusy(true);
       try {
-        const { x, y } = await glideCursorTo(el, `Mengklik: ${label}`);
+        const { x, y, hit, coveredBy } = await glideCursorTo(el, `Mengklik: ${label}`);
         await playRipple(x, y);
-        el.focus?.();
-        for (const evType of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
-          el.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        // Link target=_blank: event sintetis kena popup blocker. Biarkan background membuka tab baru
+        // (dengan openerTabId), persis seperti manusia yang klik link lalu pindah ke tab barunya.
+        const anchor = el.closest?.("a[href]");
+        const anchorTarget = (anchor?.getAttribute("target") || "").toLowerCase();
+        if (anchor && anchorTarget && anchorTarget !== "_self" && anchorTarget !== "_top" && anchorTarget !== "_parent" && /^https?:/i.test(anchor.href)) {
+          showStatus("Membuka link di tab baru", 4000);
+          return { clicked: params.ref, openInNewTab: anchor.href };
         }
-        el.click();
-        await new Promise((r) => setTimeout(r, 400));
+        dispatchHumanClick(el, x, y, hit);
+        await sleep(400);
         showStatus("Klik selesai", 4000);
-        return { clicked: params.ref, ...takeSnapshot() };
+        return {
+          clicked: params.ref,
+          ...(coveredBy ? { warning: `Titik klik tertutup ${coveredBy}; event dikirim langsung ke elemen target. Cek hasilnya di snapshot.` } : {}),
+          ...takeSnapshot(),
+        };
       } finally {
         setBusy(false);
       }
@@ -482,8 +658,10 @@
       showStatus(`Mengetik ke ${params.ref}...`, 12000);
       setBusy(true);
       try {
-        await glideCursorTo(el, `Mengetik ke ${params.ref}...`);
-        el.focus?.();
+        const { x, y, hit } = await glideCursorTo(el, `Mengetik ke ${params.ref}...`);
+        await playRipple(x, y);
+        dispatchHumanClick(el, x, y, hit);
+        if (document.activeElement !== el && !el.contains(document.activeElement)) el.focus?.({ preventScroll: true });
         if (el.isContentEditable) {
           try {
             const sel = window.getSelection();
