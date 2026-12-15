@@ -567,6 +567,7 @@ export async function executeTool(name, args, env, chatId) {
       if (Array.isArray(args.args)) cfg.args = args.args;
       if (args.headers && typeof args.headers === "object") cfg.headers = args.headers;
       if (args.readOnly !== undefined) cfg.readOnly = Boolean(args.readOnly);
+      if (args.timeoutMs) cfg.timeoutMs = Number(args.timeoutMs);
       const { name, status } = await mgr.addServer(args.name, cfg);
       if (status?.needsAuth && status.url) {
         try {

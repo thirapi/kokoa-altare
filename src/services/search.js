@@ -475,19 +475,16 @@ export async function webSearch(query, env) {
 }
 
 
-export async function webFetch(url) {
-  const res = await fetch(url, {
-    headers: { "User-Agent": "TelegramBot/1.0 (Cocoa)" },
-    signal: AbortSignal.timeout(12000),
-  });
+const WEBFETCH_MAX_LENGTH = 12000;
+const WEBFETCH_USER_AGENT = "TelegramBot/1.0 (Cocoa)";
 
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} saat fetch ${url}`);
-  }
+function clipWebText(str, maxLength = WEBFETCH_MAX_LENGTH) {
+  const s = String(str || "");
+  return s.length > maxLength ? s.slice(0, maxLength) + "... [dipotong]" : s;
+}
 
-  const html = await res.text();
-
-  let text = html
+function stripHtmlToText(html) {
+  return String(html || "")
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<nav[^>]*>[\s\S]*?<\/nav>/gi, "")
@@ -497,11 +494,205 @@ export async function webFetch(url) {
     .replace(/&[a-z]+;/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
 
-  const MAX_LENGTH = 8000;
-  if (text.length > MAX_LENGTH) {
-    text = text.slice(0, MAX_LENGTH) + "... [dipotong]";
+function isLikelySpaShell(html, strippedText) {
+  if (String(strippedText || "").length >= 220) return false;
+  const raw = String(html || "");
+  return /<div\b[^>]*\bid=["'](root|app|__next|__nuxt)["']/i.test(raw)
+    || /<script\b[^>]*\btype=["']module["']/i.test(raw)
+    || /\bdata-reactroot\b/i.test(raw)
+    || /scalar-api-reference/i.test(raw);
+}
+
+function isSafePublicUrl(parsed) {
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost"
+    || host === "::1"
+    || host === "[::1]"
+    || host === "0.0.0.0"
+    || /^127\./.test(host)
+    || /^10\./.test(host)
+    || /^192\.168\./.test(host)
+    || /^169\.254\./.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    || host.endsWith(".local")
+    || host.endsWith(".internal")
+  ) {
+    return false;
+  }
+  for (const key of parsed.searchParams.keys()) {
+    if (/token|key|secret|password|auth|sig|code/i.test(key)) return false;
+  }
+  return true;
+}
+
+function parseSameOriginLinks(linkHeader, origin) {
+  if (!linkHeader) return [];
+  const out = [];
+  for (const part of String(linkHeader).split(",")) {
+    const match = /^\s*<([^>]+)>([\s\S]*)$/.exec(part);
+    if (!match) continue;
+    const relMatch = /\brel=["']?([^"';]+)["']?/i.exec(match[2] || "");
+    const rel = relMatch ? relMatch[1].toLowerCase() : "";
+    if (!/\b(alternate|service-desc|service-doc)\b/.test(rel)) continue;
+    try {
+      const resolved = new URL(match[1].trim(), origin);
+      if (resolved.origin === origin) out.push(resolved.href);
+    } catch (_) {}
+  }
+  return out;
+}
+
+function summarizeOpenApiJson(rawJson) {
+  try {
+    const spec = JSON.parse(rawJson);
+    if (!spec || typeof spec !== "object" || (!spec.openapi && !spec.swagger) || !spec.paths) {
+      return rawJson;
+    }
+    const lines = [];
+    const title = spec.info?.title || "API Spec";
+    const version = spec.info?.version ? ` v${spec.info.version}` : "";
+    lines.push(`# ${title}${version}`);
+    if (spec.info?.description) lines.push(String(spec.info.description).trim());
+    if (Array.isArray(spec.servers) && spec.servers.length > 0) {
+      lines.push(`Servers: ${spec.servers.map((s) => s?.url).filter(Boolean).join(", ")}`);
+    }
+    lines.push("", "## Endpoints");
+    const httpMethods = new Set(["get", "post", "put", "patch", "delete", "options", "head"]);
+    for (const [path, pathItem] of Object.entries(spec.paths)) {
+      if (!pathItem || typeof pathItem !== "object") continue;
+      for (const [method, op] of Object.entries(pathItem)) {
+        if (!httpMethods.has(method.toLowerCase()) || !op || typeof op !== "object") continue;
+        const desc = op.summary || op.operationId || op.description || "";
+        lines.push(`- ${method.toUpperCase()} ${path}${desc ? `: ${String(desc).replace(/\s+/g, " ").trim().slice(0, 140)}` : ""}`);
+      }
+    }
+    return lines.join("\n");
+  } catch (_) {
+    return rawJson;
+  }
+}
+
+async function probeAlternateDoc(candidateUrl) {
+  try {
+    const r = await fetch(candidateUrl, {
+      headers: {
+        "User-Agent": WEBFETCH_USER_AGENT,
+        Accept: "text/markdown, text/plain, application/json, */*;q=0.8",
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) return null;
+    const ct = String(r.headers?.get?.("content-type") || "").toLowerCase();
+    const body = await r.text();
+    if (ct.includes("text/html") || /^\s*<(?:!doctype|html)\b/i.test(body) || body.trim().length < 50) {
+      return null;
+    }
+    const isJson = ct.includes("json") || candidateUrl.toLowerCase().endsWith(".json");
+    const content = isJson ? summarizeOpenApiJson(body) : body.trim();
+    return { candidateUrl, isJson, content };
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function webFetch(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch (_) {
+    throw new Error(`URL tidak valid: ${url}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Protokol URL tidak didukung: ${parsed.protocol}`);
   }
 
-  return text || "Halaman web tidak mengandung teks yang bisa dibaca.";
+  const res = await fetch(parsed.href, {
+    headers: {
+      "User-Agent": WEBFETCH_USER_AGENT,
+      Accept: "text/markdown, text/plain, text/html, application/json;q=0.9, */*;q=0.8",
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} saat fetch ${url}`);
+  }
+
+  const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
+  const rawBody = await res.text();
+
+  const isPlainOrStructured = /\b(text\/plain|text\/markdown|application\/json|application\/xml|text\/xml)\b/.test(contentType);
+  if (isPlainOrStructured) {
+    return clipWebText(rawBody.trim()) || "Halaman web tidak mengandung teks yang bisa dibaca.";
+  }
+
+  const text = stripHtmlToText(rawBody);
+
+  if (isLikelySpaShell(rawBody, text)) {
+    const seen = new Set();
+    const candidates = [];
+    const addCandidate = (u) => {
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        candidates.push(u);
+      }
+    };
+
+    addCandidate(`${parsed.origin}/llms.txt`);
+    for (const linkUrl of parseSameOriginLinks(res.headers?.get?.("link"), parsed.origin)) {
+      addCandidate(linkUrl);
+    }
+    if (/\/(docs?|api|swagger|openapi|reference)/i.test(parsed.pathname)) {
+      addCandidate(`${parsed.origin}/api/openapi.json`);
+      addCandidate(`${parsed.origin}/openapi.json`);
+    }
+
+    let rootLinksChecked = parsed.pathname === "/";
+    for (let i = 0; i < candidates.length; i++) {
+      const hit = await probeAlternateDoc(candidates[i]);
+      if (hit) {
+        const prefix = hit.isJson
+          ? `[Catatan: ${url} adalah halaman SPA berbasis JavaScript sehingga HTML mentahnya kosong. Spesifikasi API ditemukan di ${hit.candidateUrl}:]`
+          : `[Catatan: ${url} adalah halaman SPA berbasis JavaScript sehingga HTML mentahnya kosong. Dokumentasi resmi ditemukan di ${hit.candidateUrl}:]`;
+        return `${prefix}\n\n${clipWebText(hit.content)}`;
+      }
+      if (!rootLinksChecked && i === candidates.length - 1) {
+        rootLinksChecked = true;
+        try {
+          const headRes = await fetch(`${parsed.origin}/`, {
+            method: "HEAD",
+            headers: { "User-Agent": WEBFETCH_USER_AGENT },
+            signal: AbortSignal.timeout(4000),
+          });
+          for (const linkUrl of parseSameOriginLinks(headRes.headers?.get?.("link"), parsed.origin)) {
+            addCandidate(linkUrl);
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (isSafePublicUrl(parsed)) {
+      try {
+        const r = await fetch(`https://r.jina.ai/${parsed.href}`, {
+          headers: { Accept: "text/plain", "User-Agent": WEBFETCH_USER_AGENT },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (r.ok) {
+          const readerText = (await r.text()).trim();
+          if (readerText.length >= 150) {
+            return `[Catatan: ${url} adalah halaman SPA berbasis JavaScript; konten dibaca lewat reader:]\n\n${clipWebText(readerText)}`;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return `[Peringatan: ${url} adalah halaman SPA berbasis JavaScript (HTML mentah hanya berisi shell kosong: "${text || "(kosong)"}"). Konten dokumentasi tidak terbaca tanpa eksekusi JS. Coba cek ${parsed.origin}/llms.txt, ${parsed.origin}/api/openapi.json, atau README repositorinya.]`;
+  }
+
+  return clipWebText(text) || "Halaman web tidak mengandung teks yang bisa dibaca.";
 }

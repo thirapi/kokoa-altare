@@ -125,10 +125,31 @@ export function approvalButtons(approvalId) {
 
 const escapeHtml = (s) => String(s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
 
+const SENSITIVE_ARG_KEY = /^(authorization|proxy-authorization|cookie|x-api-key|x-kulino-token)$/i;
+const SENSITIVE_ARG_PATTERN = /(token|secret|password|passwd|api[_-]?key)/i;
+
+function redactSensitiveArgs(value, key = "") {
+  if (Array.isArray(value)) return value.map((item) => redactSensitiveArgs(item));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactSensitiveArgs(v, k);
+    }
+    return out;
+  }
+  if (typeof value === "string" && (SENSITIVE_ARG_KEY.test(key) || SENSITIVE_ARG_PATTERN.test(key))) {
+    // Biarkan placeholder env seperti "Basic ${SIADIN_BASIC_AUTH}" tetap terlihat di pratinjau.
+    if (/\$\{[A-Z0-9_]+\}/i.test(value)) return value;
+    return "[REDACTED]";
+  }
+  return value;
+}
+
 // reason = teks yang ditulis model di langkah yang sama (mis. hasil review), supaya
 // user memutuskan dengan informasi lengkap, bukan cuma nama tool + argumen.
 export function approvalPromptText(toolName, args, reason = "") {
-  const argPreview = JSON.stringify(args || {}, null, 1).slice(0, 800);
+  const safeArgs = redactSensitiveArgs(args || {});
+  const argPreview = JSON.stringify(safeArgs, null, 1).slice(0, 800);
   const why = String(reason || "").trim();
   const whyBlock = why ? `alasan:\n${escapeHtml(why.length > 700 ? why.slice(0, 700) + "…" : why)}\n\n` : "";
   return `cocoa mau jalanin tool berisiko nih wkwk\n\n${whyBlock}tool: <b>${toolName}</b>\nargumen:\n<pre>${escapeHtml(argPreview)}</pre>\n\nlanjut atau batalin?`;

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createHttpMcpClient, createStdioMcpClient } from "../src/mcp/client.js";
 import { createMcpManager, expandEnvTemplate, setActiveMcpManager } from "../src/mcp/manager.js";
 import { registerMcpTools, isReadOnlyTool, validateToolArgs } from "../src/agent/registry.js";
-import { needsApproval } from "../src/agent/approval.js";
+import { needsApproval, approvalPromptText } from "../src/agent/approval.js";
 import { wrapUntrusted } from "../src/agent/injection.js";
 import { executeTool } from "../src/tools/executor.js";
 import { selectTools } from "../src/services/groq.js";
@@ -191,5 +191,29 @@ describe("MCP Client & Manager", () => {
     const groqTools = selectTools("cari dokumen", [], { dropNicheTools: true }).map((t) => t.function.name);
     expect(fullTools).toContain("mcp__docs__query_docs");
     expect(groqTools).not.toContain("mcp__docs__query_docs");
+  });
+
+  it("approvalPromptText menyensor header rahasia (Authorization/X-Kulino-Token) tetapi menjaga placeholder ${ENV}", () => {
+    const redactedText = approvalPromptText("installMcpServer", {
+      name: "siadin",
+      url: "https://siadin.insm.web.id/api/mcp",
+      headers: {
+        Authorization: "Basic c2VjcmV0",
+        "X-Kulino-Token": "tok123",
+      },
+    });
+    expect(redactedText).toContain("[REDACTED]");
+    expect(redactedText).not.toContain("c2VjcmV0");
+    expect(redactedText).not.toContain("tok123");
+
+    const envText = approvalPromptText("installMcpServer", {
+      name: "siadin",
+      url: "https://siadin.insm.web.id/api/mcp",
+      headers: {
+        Authorization: "Basic ${SIADIN_BASIC_AUTH}",
+      },
+    });
+    expect(envText).toContain("Basic ${SIADIN_BASIC_AUTH}");
+    expect(envText).not.toContain("[REDACTED]");
   });
 });

@@ -532,6 +532,10 @@ export const githubTools = [
               type: "OBJECT",
               description: "Opsional: header HTTP tambahan (hindari hardcode token jika pakai OAuth).",
             },
+            timeoutMs: {
+              type: "NUMBER",
+              description: "Opsional: batas waktu request MCP dalam milidetik (default 30000; pakai 60000 untuk server dengan login upstream lambat).",
+            },
           },
           required: ["name"],
         },

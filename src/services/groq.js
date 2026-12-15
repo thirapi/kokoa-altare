@@ -170,6 +170,7 @@ export function buildToolRoutingGuide(isGeneralScope = false) {
     "- Media & profil Telegram -> `imageSearch` + `sendPhoto`, `youtubeMp3` + `sendAudio`, `inspectTelegramUser`.",
     "- Info pribadi / preferensi / jadwal pengingat -> `remember`, `recall`, `recallAll`, `setReminder`.",
     "- Board tugas / backlog Kanban -> `createTrelloCard` / `getTrelloLists`.",
+    "- Integrasi / pasang / cek server MCP (mis. SiAdin, Notion, Linear, dll.) -> baca link dokumentasinya dulu via `webFetch` untuk menemukan endpoint MCP dan cara auth-nya, lalu pakai `listMcpServers` / `installMcpServer` / `removeMcpServer` (untuk Basic/Bearer auth sarankan placeholder env `${ENV_VAR}` agar kredensial tidak lewat chat; untuk OAuth 2.1 tombol login otomatis dikirim).",
   ];
   if (isGeneralScope) return common.join("\n");
   return [

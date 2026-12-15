@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { isImageAlive, keepAliveImages, youtubeSearchInnertube, youtubeSearch, BOT_USER_AGENT, youtubeMp3, extractYouTubeId, parseDuration, signMp3Url } from "../src/services/search.js";
+import { isImageAlive, keepAliveImages, youtubeSearchInnertube, youtubeSearch, BOT_USER_AGENT, youtubeMp3, extractYouTubeId, parseDuration, signMp3Url, webFetch } from "../src/services/search.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -135,5 +135,102 @@ describe("YouTube -> MP3", () => {
     const b = await youtubeMp3("https://youtu.be/dQw4w9WgXcQ", env);
     expect(b.error).toMatch(/video kepanjangan/);
     expect(b.mp3Url).toBeUndefined();
+  });
+});
+
+describe("webFetch (HTML, teks polos, & SPA discovery)", () => {
+  it("halaman HTML biasa (>= 220 karakter) langsung dikembalikan tanpa probe /llms.txt", async () => {
+    const longText = "Ini adalah dokumentasi lengkap layanan SiAdin unofficial untuk mengakses jadwal kuliah, presensi online, KRS, KHS, transkrip nilai, dan LMS Kulino secara terpadu dengan dukungan REST API dan MCP. ".repeat(2);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(`<html><body><main><p>${longText}</p></main></body></html>`, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    })));
+    const out = await webFetch("https://contoh.id/guide");
+    expect(out).toContain("dokumentasi lengkap layanan SiAdin");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("respons teks polos / JSON tidak dihapus tanda kurung sudutnya", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("# Docs\nKirim `Authorization: Bearer <token>` ke `/api/mcp`.", {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    })));
+    const out = await webFetch("https://contoh.id/llms.txt");
+    expect(out).toContain("Bearer <token>");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("SPA shell otomatis menemukan dan membaca /llms.txt", async () => {
+    const spaHtml = `<!doctype html><html><head><title>SiAdin+ (Unofficial)</title></head><body><div id="root"></div><script type="module" src="/assets/index-abc.js"></script></body></html>`;
+    const llmsBody = "# SiAdin+ (Unofficial)\n\nServer MCP tersedia di POST /api/mcp dengan 27 tool termasuk siadin_isi_presensi_online.";
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      if (String(u) === "https://siadin.contoh.id/docs") {
+        return new Response(spaHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (String(u) === "https://siadin.contoh.id/llms.txt") {
+        return new Response(llmsBody, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      return new Response("", { status: 404 });
+    }));
+    const out = await webFetch("https://siadin.contoh.id/docs");
+    expect(out).toContain("halaman SPA berbasis JavaScript");
+    expect(out).toContain("https://siadin.contoh.id/llms.txt");
+    expect(out).toContain("POST /api/mcp");
+    expect(out).toContain("siadin_isi_presensi_online");
+  });
+
+  it("SPA shell saat /llms.txt membalas HTML fallback akan lanjut ke /api/openapi.json dan merangkum endpoint", async () => {
+    const spaHtml = `<!doctype html><html><head><title>API Docs</title></head><body><div id="root"></div><script type="module" src="/assets/index.js"></script></body></html>`;
+    const openApi = JSON.stringify({
+      openapi: "3.1.0",
+      info: { title: "SiAdin API", version: "1.0.0", description: "Dokumentasi API" },
+      paths: {
+        "/api/mcp": { post: { summary: "MCP Streamable HTTP endpoint" } },
+        "/api/presensi": { get: { summary: "Rekap presensi" } },
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      if (String(u) === "https://siadin.contoh.id/docs") {
+        return new Response(spaHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (String(u) === "https://siadin.contoh.id/llms.txt") {
+        return new Response(spaHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (String(u) === "https://siadin.contoh.id/api/openapi.json") {
+        return new Response(openApi, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("", { status: 404 });
+    }));
+    const out = await webFetch("https://siadin.contoh.id/docs");
+    expect(out).toContain("https://siadin.contoh.id/api/openapi.json");
+    expect(out).toContain("POST /api/mcp: MCP Streamable HTTP endpoint");
+    expect(out).toContain("GET /api/presensi: Rekap presensi");
+  });
+
+  it("SPA shell saat semua discovery + reader gagal memberi peringatan eksplisit", async () => {
+    const spaHtml = `<!doctype html><html><head><title>App</title></head><body><div id="root"></div><script type="module" src="/main.js"></script></body></html>`;
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      if (String(u) === "https://kosong.contoh.id/docs") {
+        return new Response(spaHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      return new Response("", { status: 404 });
+    }));
+    const out = await webFetch("https://kosong.contoh.id/docs");
+    expect(out).toContain("[Peringatan:");
+    expect(out).toContain("halaman SPA berbasis JavaScript");
+  });
+
+  it("SPA shell di loopback 127.0.0.1 tidak pernah mengirim URL internal ke r.jina.ai", async () => {
+    const spaHtml = `<!doctype html><html><head><title>Local App</title></head><body><div id="root"></div><script type="module" src="/main.js"></script></body></html>`;
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      if (String(u) === "http://127.0.0.1:3000/docs") {
+        return new Response(spaHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      return new Response("", { status: 404 });
+    }));
+    const out = await webFetch("http://127.0.0.1:3000/docs");
+    expect(out).toContain("[Peringatan:");
+    const calledUrls = fetch.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls.some((u) => u.includes("r.jina.ai"))).toBe(false);
   });
 });
