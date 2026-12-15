@@ -2,6 +2,7 @@
   if (globalThis.__cocoaContentLoaded) return;
   globalThis.__cocoaContentLoaded = true;
 
+  const IS_TOP_FRAME = window === window.top;
   const refMap = new Map();
   let overlayState = null;
   let hideTimer = null;
@@ -20,10 +21,16 @@
     "[role='tab']",
     "[role='checkbox']",
     "[role='switch']",
+    "[role='listitem']",
+    "[role='option']",
+    "[role='row']",
+    "[data-testid='conversation']",
+    "[tabindex='0']",
     "[contenteditable='true']",
   ].join(",");
 
   function ensureOverlay() {
+    if (!IS_TOP_FRAME) return null;
     if (overlayState && document.contains(overlayState.host)) return overlayState;
 
     const host = document.createElement("div");
@@ -267,7 +274,9 @@
   }
 
   function showStatus(text, autoHideMs = 10000) {
+    if (!IS_TOP_FRAME) return;
     const ov = ensureOverlay();
+    if (!ov) return;
     ov.statusText.textContent = String(text || "Cocoa aktif");
     if (hideTimer) clearTimeout(hideTimer);
     if (autoHideMs > 0) {
@@ -301,7 +310,9 @@
   }
 
   function positionHighlight(rect) {
+    if (!IS_TOP_FRAME) return;
     const ov = ensureOverlay();
+    if (!ov) return;
     if (!rect) {
       ov.highlight.style.opacity = "0";
       return;
@@ -402,8 +413,7 @@
 
   // Playwright-style actionability: scroll -> stabil -> hit-test (retry sebentar kalau tertutup) -> gerakkan kursor.
   async function glideCursorTo(el, statusMsg) {
-    const ov = ensureOverlay();
-    showStatus(statusMsg, 12000);
+    if (IS_TOP_FRAME) showStatus(statusMsg, 12000);
     const r0 = el.getBoundingClientRect();
     const inView = r0.top >= 0 && r0.left >= 0 && r0.bottom <= window.innerHeight && r0.right <= window.innerWidth;
     if (!inView) el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
@@ -418,6 +428,14 @@
     }
     if (!point) throw new Error("Elemen tidak terlihat di layar (ukuran 0 atau di luar viewport).");
 
+    if (!IS_TOP_FRAME) {
+      return {
+        x: point.x, y: point.y, rect: point.rect, hit: point.hit,
+        ...(point.covered ? { coveredBy: shortDescribe(point.hit) } : {}),
+      };
+    }
+
+    const ov = ensureOverlay();
     highlightElement(el);
     const { x, y } = point;
     lastCursorPos = { x, y };
@@ -437,6 +455,26 @@
       x, y, rect: point.rect, hit: point.hit,
       ...(point.covered ? { coveredBy: shortDescribe(point.hit) } : {}),
     };
+  }
+
+  async function glideToPoint(x, y, statusMsg, { ripple = false, rect = null } = {}) {
+    if (!IS_TOP_FRAME) return { x, y };
+    const ov = ensureOverlay();
+    if (!ov) return { x, y };
+    if (statusMsg) showStatus(statusMsg, 12000);
+    if (rect) {
+      positionHighlight(rect);
+    } else {
+      positionHighlight(null);
+    }
+    const nx = Math.round(x);
+    const ny = Math.round(y);
+    lastCursorPos = { x: nx, y: ny };
+    ov.cursor.style.opacity = "1";
+    ov.cursor.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
+    await sleep(prefersReducedMotion() ? 60 : 520);
+    if (ripple) await playRipple(nx, ny);
+    return { x: nx, y: ny };
   }
 
   function prefersReducedMotion() {
@@ -461,7 +499,9 @@
   }
 
   async function playRipple(x, y) {
+    if (!IS_TOP_FRAME) return;
     const ov = ensureOverlay();
+    if (!ov) return;
     ov.ripple.style.left = `${x}px`;
     ov.ripple.style.top = `${y}px`;
     ov.ripple.classList.remove("active");
@@ -507,33 +547,75 @@
     return Boolean(iframeCaptcha);
   }
 
-  function takeSnapshot() {
-    refMap.clear();
-    const elements = [];
-    const seen = new Set();
-    for (const el of document.querySelectorAll(INTERACTIVE_SELECTOR)) {
+  function collectInteractiveDeep(root, elements, seen) {
+    if (!root || elements.length >= 150) return;
+    const matched = root.querySelectorAll?.(INTERACTIVE_SELECTOR) || [];
+    for (const el of matched) {
+      if (elements.length >= 150) break;
       if (seen.has(el) || !isElementVisible(el)) continue;
-      if (el.closest("#cocoa-browser-overlay-root")) continue;
+      if (el.closest?.("#cocoa-browser-overlay-root")) continue;
       seen.add(el);
       const ref = `e${elements.length + 1}`;
       refMap.set(ref, el);
       elements.push({ ref, ...describeElement(el) });
-      if (elements.length >= 120) break;
     }
+    // Telusuri open Shadow DOM secara rekursif (komponen web modern / X / Reddit / Discord).
+    const all = root.querySelectorAll?.("*") || [];
+    for (const node of all) {
+      if (elements.length >= 150) break;
+      if (node.id === "cocoa-browser-overlay-root") continue;
+      if (node.shadowRoot) {
+        collectInteractiveDeep(node.shadowRoot, elements, seen);
+      }
+    }
+  }
 
+  function extractTextDeep(root) {
+    const chunks = [];
+    let hasShadow = false;
+    const walk = (node) => {
+      if (!node || chunks.join("").length > 8000) return;
+      if (node.nodeType === 1) {
+        if (node.id === "cocoa-browser-overlay-root") return;
+        const tag = node.tagName;
+        if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
+        const style = window.getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden") return;
+        if (node.shadowRoot) {
+          hasShadow = true;
+          walk(node.shadowRoot);
+        }
+      } else if (node.nodeType === 3) {
+        const t = node.textContent?.trim();
+        if (t) chunks.push(t);
+      }
+      for (const child of node.childNodes || []) {
+        walk(child);
+      }
+    };
     const bodyText = String(document.body?.innerText || "")
       .replace(/[ \t]+/g, " ")
       .replace(/\n{3,}/g, "\n\n")
-      .trim()
-      .slice(0, 6000);
+      .trim();
+    if (document.body) walk(document.body);
+    const chosen = hasShadow && chunks.join(" ").length > bodyText.length ? chunks.join(" ") : bodyText;
+    return chosen.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, 6000);
+  }
+
+  function takeSnapshot() {
+    refMap.clear();
+    const elements = [];
+    const seen = new Set();
+    collectInteractiveDeep(document, elements, seen);
 
     return {
       url: location.href,
       title: document.title || "",
+      isTopFrame: IS_TOP_FRAME,
       captchaDetected: detectCaptcha(),
       interactiveCount: elements.length,
       elements,
-      text: bodyText,
+      text: extractTextDeep(document),
     };
   }
 
@@ -578,6 +660,7 @@
     }
 
     if (action === "show_approval") {
+      if (!IS_TOP_FRAME) return { shown: false };
       const ov = ensureOverlay();
       if (hideTimer) {
         clearTimeout(hideTimer);
@@ -623,7 +706,89 @@
       }
     }
 
+    if (action === "get_viewport") {
+      return {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        url: location.href,
+        title: document.title || "",
+      };
+    }
+
+    if (action === "visual_glide") {
+      if (!IS_TOP_FRAME) return { ok: true };
+      setBusy(true);
+      const res = await glideToPoint(Number(params.x || 0), Number(params.y || 0), params.statusText || "", {
+        ripple: Boolean(params.ripple),
+        rect: params.rect || null,
+      });
+      if (params.keepBusy !== true) {
+        setBusy(false);
+        if (params.doneText) showStatus(params.doneText, 4000);
+      }
+      return res;
+    }
+
+    if (action === "visual_done") {
+      if (!IS_TOP_FRAME) return { ok: true };
+      setBusy(false);
+      if (params.statusText) showStatus(params.statusText, 4000);
+      return { ok: true };
+    }
+
+    if (action === "resolve_ref") {
+      const el = getElByRef(params.ref);
+      const r0 = el.getBoundingClientRect();
+      const inView = r0.top >= 0 && r0.left >= 0 && r0.bottom <= window.innerHeight && r0.right <= window.innerWidth;
+      if (!inView) el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+      await waitStable(el);
+      const point = findClickPoint(el);
+      if (!point) throw new Error("Elemen tidak terlihat di layar (ukuran 0 atau di luar viewport).");
+      const anchor = el.closest?.("a[href]");
+      const anchorTarget = (anchor?.getAttribute("target") || "").toLowerCase();
+      const openInNewTab = (anchor && anchorTarget && anchorTarget !== "_self" && anchorTarget !== "_top" && anchorTarget !== "_parent" && /^https?:/i.test(anchor.href))
+        ? anchor.href
+        : null;
+      const label = (el.innerText || el.getAttribute("aria-label") || params.ref).replace(/\s+/g, " ").trim().slice(0, 40);
+      return {
+        x: point.x,
+        y: point.y,
+        rect: point.rect,
+        covered: Boolean(point.covered),
+        label,
+        openInNewTab,
+        isContentEditable: Boolean(el.isContentEditable),
+        tag: el.tagName.toLowerCase(),
+      };
+    }
+
+    if (action === "get_input_after") {
+      const el = getElByRef(params.ref);
+      return {
+        inputAfter: el.isContentEditable
+          ? (el.innerText || "").replace(/\s+/g, " ").trim()
+          : (el.type === "password" ? (el.value ? "***" : "") : String(el.value || "")),
+      };
+    }
+
     if (action === "click") {
+      if (!params.ref && params.x !== undefined && params.y !== undefined) {
+        const cx = Math.round(Number(params.x));
+        const cy = Math.round(Number(params.y));
+        const hit = deepElementFromPoint(cx, cy) || document.body;
+        const label = params.description || `(${cx},${cy})`;
+        showStatus(`Mengklik: ${label}`, 12000);
+        setBusy(true);
+        try {
+          await glideToPoint(cx, cy, `Mengklik: ${label}`, { ripple: true });
+          dispatchHumanClick(hit, cx, cy, hit);
+          await sleep(400);
+          showStatus("Klik selesai", 4000);
+          return { clicked: `${cx},${cy}`, ...takeSnapshot() };
+        } finally {
+          setBusy(false);
+        }
+      }
       const el = getElByRef(params.ref);
       const label = params.description || (el.innerText || el.getAttribute("aria-label") || params.ref).trim().slice(0, 35);
       showStatus(`Mengklik: ${label}`, 12000);

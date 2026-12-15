@@ -638,13 +638,27 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
       }
       if (recentToolCalls.length > 12) recentToolCalls.splice(0, recentToolCalls.length - 12);
 
+      const visionAttachments = [];
       const functionResponses = results.map((result, i) => {
         const toolName = functionCalls[i].functionCall.name;
-        if (!tainted && taintsSession(toolName, result)) {
+        let sanitizedResult = result;
+        if (result && typeof result === "object" && result.__inlineImage?.data && result.__inlineImage?.mimeType) {
+          const { __inlineImage, ...rest } = result;
+          visionAttachments.push({
+            toolName,
+            url: rest.url || "",
+            width: rest.width,
+            height: rest.height,
+            mimeType: __inlineImage.mimeType,
+            data: __inlineImage.data,
+          });
+          sanitizedResult = { ...rest, imageAttached: true };
+        }
+        if (!tainted && taintsSession(toolName, sanitizedResult)) {
           tainted = true;
           tracer.add("taint", toolName, { note: "konten luar dibaca — tool tulis berikutnya wajib izin" });
         }
-        return { functionResponse: { name: toolName, response: { content: wrapUntrusted(toolName, result) } } };
+        return { functionResponse: { name: toolName, response: { content: wrapUntrusted(toolName, sanitizedResult) } } };
       });
 
       if (!escalationTriggered && isHeavyTask(iteration, functionCalls, userPrompt)) {
@@ -674,6 +688,17 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         role: "function",
         parts: functionResponses,
       });
+
+      for (const att of visionAttachments) {
+        currentContents.push({
+          role: "user",
+          parts: [
+            { text: `[Tangkapan layar browser (${att.width || "?"}x${att.height || "?"} px)${att.url ? `: ${att.url}` : ""} — gunakan ref dari browserReadPage atau koordinat x,y pada skala viewport ini bila perlu klik visual]` },
+            { inline_data: { mime_type: att.mimeType, data: att.data } },
+          ],
+          _selfReflection: true,
+        });
+      }
 
       await injectSteeringIfAny();
       if (escalationTriggered) break;

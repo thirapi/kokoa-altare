@@ -890,11 +890,22 @@ export const githubTools = [
       },
       {
         name: "browserReadPage",
-        description: "Membaca struktur elemen interaktif bernomor ([e1]..[eN]), teks halaman, dan mendeteksi ada/tidaknya CAPTCHA di tab browser Chrome/Brave.",
+        description: "Membaca struktur elemen interaktif bernomor ([e1]..[eN], [f*_e*] untuk iframe, [ax*] untuk Accessibility Tree), teks halaman lintas frame/shadow DOM, dan mendeteksi CAPTCHA di tab browser Chrome/Brave.",
         parameters: {
           type: "OBJECT",
           properties: {
             tabId: { type: "NUMBER", description: "Opsional: ID tab target (default: tab kerja Cocoa; kalau belum ada, tab yang sedang dibuka user)." },
+          },
+          required: [],
+        },
+      },
+      {
+        name: "browserScreenshot",
+        description: "Mengambil tangkapan layar viewport browser (Vision) saat ini agar kamu bisa melihat langsung tampilan halaman, daftar chat, atau elemen visual yang tidak muncul di teks DOM.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
           },
           required: [],
         },
@@ -914,15 +925,17 @@ export const githubTools = [
       },
       {
         name: "browserClick",
-        description: "Menggerakkan kursor animasi Cocoa dan mengklik elemen [eN] di tab kerja Cocoa. Kalau link membuka tab baru, Cocoa otomatis pindah ke tab itu; hasilnya berisi snapshot halaman terbaru (openedNewTab/navigated).",
+        description: "Menggerakkan kursor animasi Cocoa dan mengklik elemen berdasarkan ref dari browserReadPage ('e3', 'f1_e2', 'ax4') ATAU koordinat viewport {x, y} dari browserScreenshot.",
         parameters: {
           type: "OBJECT",
           properties: {
-            ref: { type: "STRING", description: "Referensi elemen dari browserReadPage (mis. 'e3')." },
+            ref: { type: "STRING", description: "Referensi elemen dari browserReadPage (mis. 'e3', 'f12_e4', 'ax5'). Opsional jika mengisi x dan y." },
+            x: { type: "NUMBER", description: "Opsional: koordinat horizontal viewport (px) dari screenshot untuk klik visual." },
+            y: { type: "NUMBER", description: "Opsional: koordinat vertikal viewport (px) dari screenshot untuk klik visual." },
             tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
             description: { type: "STRING", description: "Opsional: label singkat elemen yang diklik untuk badge kursor." },
           },
-          required: ["ref"],
+          required: [],
         },
       },
       {
@@ -931,7 +944,7 @@ export const githubTools = [
         parameters: {
           type: "OBJECT",
           properties: {
-            ref: { type: "STRING", description: "Referensi elemen input dari browserReadPage (mis. 'e2')." },
+            ref: { type: "STRING", description: "Referensi elemen input dari browserReadPage (mis. 'e2', 'f1_e3', 'ax2')." },
             text: { type: "STRING", description: "Teks yang akan diketikkan." },
             clear: { type: "BOOLEAN", description: "Hapus isi lama sebelum mengetik (default true)." },
             pressEnter: { type: "BOOLEAN", description: "Tekan Enter setelah selesai mengetik." },
@@ -942,12 +955,14 @@ export const githubTools = [
       },
       {
         name: "browserScroll",
-        description: "Menggulir halaman browser Chrome/Brave ke atas, bawah, paling atas, atau paling bawah.",
+        description: "Menggulir halaman atau panel scrollable (seperti daftar chat/obrolan) ke atas, bawah, paling atas, atau paling bawah. Bisa sertakan koordinat x,y untuk menggulir panel tertentu.",
         parameters: {
           type: "OBJECT",
           properties: {
             direction: { type: "STRING", description: "Arah scroll: 'down', 'up', 'top', atau 'bottom'." },
             amount: { type: "NUMBER", description: "Opsional: jarak piksel scroll (default 500)." },
+            x: { type: "NUMBER", description: "Opsional: posisi X (px) panel yang ingin digulir (mis. panel daftar chat kiri vs kanan)." },
+            y: { type: "NUMBER", description: "Opsional: posisi Y (px) panel yang ingin digulir." },
             tabId: { type: "NUMBER", description: "Opsional: ID tab target." },
           },
           required: ["direction"],

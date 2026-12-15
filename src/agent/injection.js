@@ -9,7 +9,7 @@ export const UNTRUSTED_TOOLS = new Set([
   "webFetch", "webSearch", "imageSearch", "songSearch", "youtubeSearch", "freeMusicSearch", "youtubeMp3",
   "getPRDiff", "getPRComments", "listGitHubIssues", "getFileContent", "readLocalFile", "grepLocalFiles", "searchInFiles",
   "inspectTelegramUser", "getTrelloBoard", "delegateSubagents",
-  "browserReadPage", "browserListTabs",
+  "browserReadPage", "browserScreenshot", "browserListTabs",
 ]);
 
 // Sumber yang SELALU menaint (internet terbuka).

@@ -23,6 +23,8 @@ import {
   ApprovalPending,
 } from "../src/agent/approval.js";
 import { resumeApprovalDecision } from "../src/agent/approval-resume.js";
+import { safeTruncate } from "../src/tools/harness.js";
+import { runAgentLoop } from "../src/handlers/message.js";
 import { wrapUntrusted, EXTERNAL_WRITE_TOOLS } from "../src/agent/injection.js";
 import { selectTools, buildBrowserStatusBlock } from "../src/services/groq.js";
 import { fakeKV, req } from "./helpers.js";
@@ -264,5 +266,79 @@ describe("Browser Bridge & Pairing Token", () => {
     }), env, {});
     expect(authed.status).toBe(200);
     expect(await authed.json()).toEqual({ ok: true });
+  });
+
+  it("browserScreenshot, safeTruncate(__inlineImage), klik koordinat (x,y), & lampiran vision di runAgentLoop", async () => {
+    expect(isReadOnlyTool("browserScreenshot")).toBe(true);
+    expect(needsApproval("browserScreenshot", {})).toBe(false);
+
+    // safeTruncate harus menjaga __inlineImage tetap utuh walau properti lain panjang
+    const big = { url: "https://x.com/i/chat", content: "A".repeat(200), __inlineImage: { mimeType: "image/jpeg", data: "BASE64IMG" } };
+    const truncated = safeTruncate(big, 50);
+    expect(truncated.is_truncated).toBe(true);
+    expect(truncated.__inlineImage).toEqual({ mimeType: "image/jpeg", data: "BASE64IMG" });
+
+    // browserClick dengan koordinat (x,y) tanpa ref diterima; tanpa ref & tanpa x/y ditolak
+    const bridge = createBrowserBridge();
+    const rawDb = openDatabase(":memory:");
+    rawDb.exec(SCHEMA_SQL);
+    const env = { DB: createD1(rawDb), CHAT_HISTORY: createKV(rawDb), BROWSER_BRIDGE: bridge };
+    const { stream } = bridge.openStream("33", { browser: "Brave" });
+    const reader = stream.getReader();
+    await reader.read();
+
+    await expect(executeTool("browserClick", {}, env, "33")).rejects.toThrow(/wajib menyertakan/);
+    const clickP = executeTool("browserClick", { x: 420, y: 260, description: "Obrolan raph" }, env, "33");
+    const cmdChunk = new TextDecoder().decode((await reader.read()).value);
+    const cmd = JSON.parse(/data:\s*(.+)/.exec(cmdChunk)[1]);
+    expect(cmd).toMatchObject({ action: "click", params: { x: 420, y: 260 } });
+    bridge.submitResult("33", { id: cmd.id, ok: true, result: { clicked: "420,260" } });
+    expect(await clickP).toEqual({ clicked: "420,260" });
+
+    // runAgentLoop mengekstrak __inlineImage dari browserScreenshot menjadi inline_data vision
+    // sementara tanpa membocorkannya ke returned contents/history
+    let callIdx = 0;
+    const seenContents = [];
+    const providerConfigs = [{
+      name: "gemini",
+      keys: ["k1"],
+      models: ["m1"],
+      callAI: async (_m, _k, contents) => {
+        seenContents.push(JSON.parse(JSON.stringify(contents)));
+        callIdx++;
+        if (callIdx === 1) {
+          return { candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "browserScreenshot", args: {} } }] } }] };
+        }
+        return { candidates: [{ content: { role: "model", parts: [{ text: "terlihat chat raph di kanan!" }] } }] };
+      },
+    }];
+
+    const res = await runAgentLoop(
+      [{ role: "user", parts: [{ text: "lihat chat x ku" }] }],
+      env,
+      "33",
+      "lihat chat x ku",
+      providerConfigs,
+      [],
+      Date.now(),
+      {
+        toolExecutor: async (name) => {
+          if (name === "browserScreenshot") {
+            return { url: "https://x.com/i/chat", width: 1280, height: 720, __inlineImage: { mimeType: "image/jpeg", data: "JPGDATA123" } };
+          }
+          return {};
+        },
+      },
+    );
+
+    expect(res.finalText).toBe("terlihat chat raph di kanan!");
+    // Pada callAI ke-2, model melihat pesan vision dengan inline_data gambar
+    const secondCallParts = seenContents[1].flatMap((c) => c.parts || []);
+    expect(secondCallParts.some((p) => p.inline_data?.data === "JPGDATA123")).toBe(true);
+    // Di returned contents (untuk history), base64 gambar sudah dibersihkan
+    expect(JSON.stringify(res.contents)).not.toContain("JPGDATA123");
+
+    bridge.closeAll();
+    await reader.cancel().catch(() => {});
   });
 });

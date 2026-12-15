@@ -48,7 +48,8 @@ export function safeTruncate(output, maxChars = 40000) {
     return headTailTruncate(output, maxChars, "Hasil");
   }
   if (typeof output === 'object') {
-    const cloned = { ...output };
+    const { __inlineImage, ...rest } = output;
+    const cloned = { ...rest };
     let truncated = false;
     for (const key of ['content', 'stdout', 'stderr']) {
       if (typeof cloned[key] === 'string' && cloned[key].length > maxChars) {
@@ -58,18 +59,22 @@ export function safeTruncate(output, maxChars = 40000) {
     }
     if (truncated) {
       cloned.is_truncated = true;
+      if (__inlineImage) cloned.__inlineImage = __inlineImage;
       return cloned;
     }
     try {
       const raw = JSON.stringify(cloned);
       if (raw.length > maxChars * 1.5) {
-        return {
+        const out = {
           warning: "Hasil output terlalu panjang.",
           content: headTailTruncate(raw, maxChars, "Output JSON"),
           is_truncated: true,
         };
+        if (__inlineImage) out.__inlineImage = __inlineImage;
+        return out;
       }
     } catch (_) {}
+    if (__inlineImage) cloned.__inlineImage = __inlineImage;
     return cloned;
   }
   return output;

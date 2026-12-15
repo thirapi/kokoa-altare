@@ -155,6 +155,8 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  attachedTabs.delete(tabId);
+  cdpAxMap.delete(tabId);
   if (agentCache?.tabId === tabId) saveAgent({ tabId: null, owned: false }).catch(() => {});
 });
 
@@ -184,15 +186,288 @@ async function focusTab(tab) {
   } catch (_) {}
 }
 
-async function ensureContentScript(tabId) {
+async function ensureContentScript(tabId, allFrames = false) {
+  if (!allFrames) {
+    try {
+      const pong = await chrome.tabs.sendMessage(tabId, { type: "COCOA_PING" }, { frameId: 0 });
+      if (pong?.ok) return [{ frameId: 0 }];
+    } catch (_) {}
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["content.js"],
+    });
+    return [{ frameId: 0 }];
+  }
+
+  let frames = [];
   try {
-    const pong = await chrome.tabs.sendMessage(tabId, { type: "COCOA_PING" });
-    if (pong?.ok) return;
+    frames = await chrome.scripting.getFrames({ tabId });
   } catch (_) {}
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["content.js"],
+  const httpFrames = (frames || []).filter((f) => f.frameId === 0 || /^https?:/i.test(f.url || ""));
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      files: ["content.js"],
+    });
+  } catch (_) {
+    await ensureContentScript(tabId, false);
+    return [{ frameId: 0 }];
+  }
+  return httpFrames.length > 0 ? httpFrames : [{ frameId: 0 }];
+}
+
+// ---- Chrome DevTools Protocol (chrome.debugger) ----
+// Dipakai untuk: (1) Accessibility Tree lintas closed Shadow DOM & iframe,
+// (2) input berstatus isTrusted: true (klik, ketik, Enter, scroll wheel), dan (3) screenshot CDP.
+const attachedTabs = new Set();
+const cdpAxMap = new Map();
+
+if (chrome.debugger?.onDetach) {
+  chrome.debugger.onDetach.addListener((source) => {
+    if (source?.tabId != null) {
+      attachedTabs.delete(source.tabId);
+      cdpAxMap.delete(source.tabId);
+    }
   });
+}
+
+async function ensureDebugger(tabId) {
+  if (!chrome.debugger?.attach) return false;
+  if (attachedTabs.has(tabId)) return true;
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+    attachedTabs.add(tabId);
+    await cdpSend(tabId, "DOM.enable").catch(() => {});
+    await cdpSend(tabId, "Accessibility.enable").catch(() => {});
+    await cdpSend(tabId, "Page.enable").catch(() => {});
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function cdpSend(tabId, method, params = {}) {
+  return await chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+async function detachAllDebuggers() {
+  if (!chrome.debugger?.detach) return;
+  for (const tabId of [...attachedTabs]) {
+    attachedTabs.delete(tabId);
+    cdpAxMap.delete(tabId);
+    await chrome.debugger.detach({ tabId }).catch(() => {});
+  }
+}
+
+const AX_INTERACTIVE_ROLES = new Set([
+  "button", "link", "textbox", "searchbox", "combobox",
+  "listitem", "option", "row", "tab", "menuitem", "checkbox", "switch",
+]);
+
+function flattenFrameTreeIds(frameTree, out = []) {
+  if (!frameTree?.frame?.id) return out;
+  out.push({ id: frameTree.frame.id, url: frameTree.frame.url || "" });
+  for (const child of frameTree.childFrames || []) {
+    flattenFrameTreeIds(child, out);
+  }
+  return out;
+}
+
+async function readCdpAccessibility(tabId, existingLabelsSet) {
+  const attached = await ensureDebugger(tabId);
+  if (!attached) return { elements: [], textChunks: [] };
+
+  const axMap = new Map();
+  cdpAxMap.set(tabId, axMap);
+  const elements = [];
+  const textChunks = [];
+  const seenText = new Set();
+
+  let frameIds = [undefined];
+  try {
+    const ft = await cdpSend(tabId, "Page.getFrameTree");
+    const flat = flattenFrameTreeIds(ft?.frameTree);
+    if (flat.length > 0) frameIds = flat.map((f) => f.id);
+  } catch (_) {}
+
+  let axIdx = 0;
+  for (const fid of frameIds) {
+    try {
+      const tree = await cdpSend(tabId, "Accessibility.getFullAXTree", fid ? { frameId: fid } : {});
+      for (const node of tree?.nodes || []) {
+        if (node?.ignored) continue;
+        const role = String(node?.role?.value || "").toLowerCase();
+        const name = String(node?.name?.value || "").replace(/\s+/g, " ").trim();
+        if (!name) continue;
+
+        if (["statictext", "inlinetextbox", "heading", "paragraph", "cell"].includes(role) || AX_INTERACTIVE_ROLES.has(role)) {
+          if (name.length >= 2 && !seenText.has(name) && textChunks.join(" ").length < 7000) {
+            seenText.add(name);
+            textChunks.push(name);
+          }
+        }
+
+        if (AX_INTERACTIVE_ROLES.has(role) && node.backendDOMNodeId && elements.length < 80) {
+          const normKey = `${role}:${name.slice(0, 50).toLowerCase()}`;
+          if (existingLabelsSet.has(name.slice(0, 50).toLowerCase()) || existingLabelsSet.has(normKey)) continue;
+          existingLabelsSet.add(normKey);
+          axIdx++;
+          const ref = `ax${axIdx}`;
+          axMap.set(ref, { backendDOMNodeId: node.backendDOMNodeId, role, label: name.slice(0, 80) });
+          elements.push({ ref, tag: `ax[${role}]`, label: name.slice(0, 80) });
+        }
+      }
+    } catch (_) {}
+  }
+
+  return { elements, textChunks };
+}
+
+async function resolveAxPoint(tabId, ref) {
+  const entry = cdpAxMap.get(tabId)?.get(ref);
+  if (!entry?.backendDOMNodeId) {
+    throw new Error(`Elemen "${ref}" tidak ditemukan. Panggil browserReadPage terlebih dahulu.`);
+  }
+  const attached = await ensureDebugger(tabId);
+  if (!attached) throw new Error(`Debugger tidak terpasang untuk "${ref}".`);
+  await cdpSend(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: entry.backendDOMNodeId }).catch(() => {});
+  const box = await cdpSend(tabId, "DOM.getBoxModel", { backendNodeId: entry.backendDOMNodeId });
+  const quad = box?.model?.border || box?.model?.content;
+  if (!Array.isArray(quad) || quad.length < 8) {
+    throw new Error(`Elemen "${ref}" tidak memiliki posisi layar yang terlihat.`);
+  }
+  const xs = [quad[0], quad[2], quad[4], quad[6]];
+  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const width = Math.max(4, Math.max(...xs) - left);
+  const height = Math.max(4, Math.max(...ys) - top);
+  return {
+    x: Math.round(left + width / 2),
+    y: Math.round(top + height / 2),
+    rect: { left, top, width, height },
+    label: entry.label,
+    isContentEditable: entry.role === "textbox" || entry.role === "searchbox",
+  };
+}
+
+function parseRefTarget(ref) {
+  const clean = String(ref || "").trim();
+  const fMatch = /^f(\d+)_(e\d+)$/i.exec(clean);
+  if (fMatch) return { kind: "subframe", frameId: Number(fMatch[1]), localRef: fMatch[2] };
+  if (/^ax\d+$/i.test(clean)) return { kind: "ax", ref: clean.toLowerCase() };
+  return { kind: "top", frameId: 0, localRef: clean };
+}
+
+async function cdpClickAt(tabId, x, y) {
+  await cdpSend(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 });
+  await cdpSend(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  await cdpSend(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+}
+
+const KEY_CODE_MAP = {
+  Enter: { keyCode: 13, code: "Enter", text: "\r" },
+  Tab: { keyCode: 9, code: "Tab" },
+  Escape: { keyCode: 27, code: "Escape" },
+  Backspace: { keyCode: 8, code: "Backspace" },
+  ArrowDown: { keyCode: 40, code: "ArrowDown" },
+  ArrowUp: { keyCode: 38, code: "ArrowUp" },
+  ArrowLeft: { keyCode: 37, code: "ArrowLeft" },
+  ArrowRight: { keyCode: 39, code: "ArrowRight" },
+};
+
+async function cdpPressKey(tabId, key) {
+  const info = KEY_CODE_MAP[key] || { keyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0, code: key };
+  await cdpSend(tabId, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key,
+    code: info.code,
+    windowsVirtualKeyCode: info.keyCode,
+    nativeVirtualKeyCode: info.keyCode,
+  });
+  if (info.text) {
+    await cdpSend(tabId, "Input.dispatchKeyEvent", {
+      type: "char",
+      key,
+      code: info.code,
+      text: info.text,
+      unmodifiedText: info.text,
+      windowsVirtualKeyCode: info.keyCode,
+    });
+  }
+  await cdpSend(tabId, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key,
+    code: info.code,
+    windowsVirtualKeyCode: info.keyCode,
+    nativeVirtualKeyCode: info.keyCode,
+  });
+}
+
+async function readTabFull(tabId, statusText = "Membaca elemen halaman...") {
+  const frames = await ensureContentScript(tabId, true);
+  const frameIds = [...new Set([0, ...frames.map((f) => f.frameId)])];
+
+  const frameSnaps = await Promise.all(frameIds.map(async (fid) => {
+    try {
+      const snap = await chrome.tabs.sendMessage(tabId, {
+        type: "COCOA_CMD",
+        action: "read_page",
+        params: { statusText },
+      }, { frameId: fid });
+      if (!snap || snap.__cocoaError) return null;
+      return { fid, snap };
+    } catch (_) {
+      return null;
+    }
+  }));
+
+  const valid = frameSnaps.filter(Boolean);
+  const topSnap = valid.find((v) => v.fid === 0)?.snap || valid[0]?.snap || {
+    url: "", title: "", captchaDetected: false, elements: [], text: "",
+  };
+
+  const mergedElements = [...(topSnap.elements || [])];
+  const seenLabels = new Set(mergedElements.map((e) => String(e.label || "").slice(0, 50).toLowerCase()).filter(Boolean));
+  const textSections = [];
+  if (topSnap.text) textSections.push(topSnap.text);
+  let captchaDetected = Boolean(topSnap.captchaDetected);
+
+  for (const item of valid) {
+    if (item.fid === 0) continue;
+    const s = item.snap;
+    if (s.captchaDetected) captchaDetected = true;
+    for (const el of s.elements || []) {
+      if (mergedElements.length >= 180) break;
+      mergedElements.push({ ...el, ref: `f${item.fid}_${el.ref}` });
+      if (el.label) seenLabels.add(String(el.label).slice(0, 50).toLowerCase());
+    }
+    if (s.text && s.text.length > 20) {
+      textSections.push(`[Frame: ${String(s.url || "").slice(0, 100)}]\n${s.text}`);
+    }
+  }
+
+  // Lengkapi dengan CDP Accessibility Tree (menembus closed Shadow DOM & komponen SPA tersembunyi).
+  const axRes = await readCdpAccessibility(tabId, seenLabels).catch(() => ({ elements: [], textChunks: [] }));
+  for (const el of axRes.elements) {
+    if (mergedElements.length >= 220) break;
+    mergedElements.push(el);
+  }
+  const combinedDomText = textSections.join("\n\n");
+  const missingAxText = axRes.textChunks.filter((t) => !combinedDomText.includes(t));
+  if (missingAxText.length > 0 && (combinedDomText.length < 1500 || missingAxText.join(" ").length > 120)) {
+    textSections.push(`[Accessibility Tree]\n${missingAxText.join("\n")}`);
+  }
+
+  return {
+    url: topSnap.url || "",
+    title: topSnap.title || "",
+    tabId,
+    captchaDetected,
+    interactiveCount: mergedElements.length,
+    elements: mergedElements,
+    text: textSections.join("\n\n").slice(0, 9000),
+  };
 }
 
 function waitTabComplete(tabId, timeoutMs = 15000) {
@@ -218,6 +493,7 @@ function waitTabComplete(tabId, timeoutMs = 15000) {
 }
 
 async function clearAllOverlays() {
+  await detachAllDebuggers().catch(() => {});
   const tabs = await chrome.tabs.query({});
   for (const tab of tabs) {
     if (!tab.id || !/^https?:/i.test(tab.url || "")) continue;
@@ -294,25 +570,152 @@ async function executeCommand(action, params = {}, cfg) {
   const blocked = isUrlBlocked(tab.url, cfg.blockedDomains);
   if (blocked) throw new Error(blocked);
 
+  if (action === "read_page") {
+    return await readTabFull(tab.id, params.statusText || "Membaca elemen halaman...");
+  }
+
+  if (action === "screenshot") {
+    await focusTab(tab);
+    await ensureContentScript(tab.id, false);
+    const vp = await chrome.tabs.sendMessage(tab.id, { type: "COCOA_CMD", action: "get_viewport", params: {} }).catch(() => ({}));
+    let base64Data = null;
+    if (await ensureDebugger(tab.id)) {
+      const shot = await cdpSend(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 70 }).catch(() => null);
+      if (shot?.data) base64Data = shot.data;
+    }
+    if (!base64Data) {
+      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 70 });
+      base64Data = String(dataUrl || "").replace(/^data:image\/\w+;base64,/, "");
+    }
+    if (!base64Data) throw new Error("Gagal mengambil tangkapan layar tab.");
+    return {
+      url: vp?.url || tab.url || "",
+      title: vp?.title || tab.title || "",
+      tabId: tab.id,
+      width: vp?.width || 1280,
+      height: vp?.height || 720,
+      __inlineImage: { mimeType: "image/jpeg", data: base64Data },
+    };
+  }
+
   const mayNavigate = action === "click" || action === "press_key" || (action === "type" && params.pressEnter);
-  if (action !== "read_page") await focusTab(tab);
-  await ensureContentScript(tab.id);
+  await focusTab(tab);
+  await ensureContentScript(tab.id, false);
   lastOpenedByAgent = null;
   actionTabId = tab.id;
 
-  let res;
-  try {
-    res = await chrome.tabs.sendMessage(tab.id, { type: "COCOA_CMD", action, params });
-  } catch (err) {
-    // Halaman pindah di tengah aksi (klik link biasa / submit form): port pesan tertutup. Itu bukan gagal.
-    if (mayNavigate && /port closed|Receiving end does not exist|back\/forward cache|message channel/i.test(err?.message || "")) {
-      return await readAfterLoad(tab.id, cfg, { navigated: true, afterAction: action });
-    }
-    throw err;
-  }
-  if (res?.__cocoaError) throw new Error(res.__cocoaError);
+  let res = null;
+  const parsedTarget = params.ref ? parseRefTarget(params.ref) : null;
+  const debuggerReady = await ensureDebugger(tab.id);
 
-  // Link target=_blank: buka sendiri di tab baru (event sintetis kena popup blocker), lalu pindah ke sana.
+  // Jalur utama: CDP input (isTrusted: true) untuk top-frame ref, AXTree ref, koordinat (x,y), & mouseWheel scroll.
+  if (action === "click" && debuggerReady && parsedTarget?.kind !== "subframe") {
+    let pt;
+    if (params.x !== undefined && params.y !== undefined && !params.ref) {
+      pt = { x: Number(params.x), y: Number(params.y), label: params.description || `(${params.x},${params.y})`, rect: null };
+    } else if (parsedTarget?.kind === "ax") {
+      pt = await resolveAxPoint(tab.id, parsedTarget.ref);
+    } else {
+      pt = await chrome.tabs.sendMessage(tab.id, {
+        type: "COCOA_CMD", action: "resolve_ref", params: { ref: parsedTarget.localRef },
+      }, { frameId: 0 });
+      if (pt?.__cocoaError) throw new Error(pt.__cocoaError);
+    }
+
+    if (pt.openInNewTab) {
+      await chrome.tabs.sendMessage(tab.id, {
+        type: "COCOA_CMD",
+        action: "visual_glide",
+        params: { x: pt.x, y: pt.y, rect: pt.rect, ripple: true, statusText: `Membuka link: ${pt.label}`, doneText: "Membuka tab baru" },
+      }, { frameId: 0 }).catch(() => {});
+      const blockedNew = isUrlBlocked(pt.openInNewTab, cfg.blockedDomains);
+      if (blockedNew) throw new Error(blockedNew);
+      const newTab = await openAgentTab(pt.openInNewTab, tab.id);
+      return await readAfterLoad(newTab.id, cfg, { clicked: params.ref, openedNewTab: true });
+    }
+
+    await chrome.tabs.sendMessage(tab.id, {
+      type: "COCOA_CMD",
+      action: "visual_glide",
+      params: { x: pt.x, y: pt.y, rect: pt.rect, ripple: true, statusText: `Mengklik: ${params.description || pt.label}`, doneText: "Klik selesai" },
+    }, { frameId: 0 }).catch(() => {});
+    await cdpClickAt(tab.id, pt.x, pt.y);
+    res = { clicked: params.ref || `${pt.x},${pt.y}` };
+  } else if (action === "type" && debuggerReady && parsedTarget?.kind !== "subframe") {
+    const pt = parsedTarget?.kind === "ax"
+      ? await resolveAxPoint(tab.id, parsedTarget.ref)
+      : await chrome.tabs.sendMessage(tab.id, {
+          type: "COCOA_CMD", action: "resolve_ref", params: { ref: parsedTarget.localRef },
+        }, { frameId: 0 });
+    if (pt?.__cocoaError) throw new Error(pt.__cocoaError);
+
+    const text = String(params.text ?? "");
+    await chrome.tabs.sendMessage(tab.id, {
+      type: "COCOA_CMD",
+      action: "visual_glide",
+      params: { x: pt.x, y: pt.y, rect: pt.rect, ripple: true, keepBusy: true, statusText: `Mengetik ke ${params.ref}...` },
+    }, { frameId: 0 }).catch(() => {});
+    await cdpClickAt(tab.id, pt.x, pt.y);
+    await new Promise((r) => setTimeout(r, 80));
+    if (params.clear !== false) {
+      // Ctrl+A / Meta+A + Backspace aman di semua input & contenteditable (Lexical/DraftJS)
+      await cdpSend(tab.id, "Input.dispatchKeyEvent", { type: "rawKeyDown", modifiers: 2, windowsVirtualKeyCode: 65, code: "KeyA", key: "a" });
+      await cdpSend(tab.id, "Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, windowsVirtualKeyCode: 65, code: "KeyA", key: "a" });
+      await cdpPressKey(tab.id, "Backspace");
+    }
+    if (text) {
+      await cdpSend(tab.id, "Input.insertText", { text });
+    }
+    if (params.pressEnter) {
+      await new Promise((r) => setTimeout(r, 80));
+      await cdpPressKey(tab.id, "Enter");
+    }
+    await new Promise((r) => setTimeout(r, 420));
+    await chrome.tabs.sendMessage(tab.id, {
+      type: "COCOA_CMD", action: "visual_done", params: { statusText: "Ketik selesai" },
+    }, { frameId: 0 }).catch(() => {});
+
+    let inputAfter = "";
+    if (parsedTarget?.kind === "top") {
+      const afterRes = await chrome.tabs.sendMessage(tab.id, {
+        type: "COCOA_CMD", action: "get_input_after", params: { ref: parsedTarget.localRef },
+      }, { frameId: 0 }).catch(() => null);
+      inputAfter = afterRes?.inputAfter ?? "";
+    }
+    res = { typed: params.ref, length: text.length, inputAfter };
+  } else if (action === "scroll" && debuggerReady && !["top", "bottom"].includes(String(params.direction || "").toLowerCase())) {
+    const vp = await chrome.tabs.sendMessage(tab.id, { type: "COCOA_CMD", action: "get_viewport", params: {} }, { frameId: 0 }).catch(() => ({ width: 1200, height: 800 }));
+    const sx = params.x !== undefined ? Number(params.x) : Math.round((vp?.width || 1200) / 2);
+    const sy = params.y !== undefined ? Number(params.y) : Math.round((vp?.height || 800) / 2);
+    const dir = String(params.direction || "down").toLowerCase();
+    const dy = dir === "up" ? -Math.abs(Number(params.amount) || 500) : Math.abs(Number(params.amount) || 500);
+    await cdpSend(tab.id, "Input.dispatchMouseEvent", { type: "mouseWheel", x: sx, y: sy, deltaX: 0, deltaY: dy });
+    await new Promise((r) => setTimeout(r, 380));
+    res = { scrolled: dir, x: sx, y: sy };
+  } else if (action === "press_key" && debuggerReady) {
+    await cdpPressKey(tab.id, String(params.key || "Enter"));
+    await new Promise((r) => setTimeout(r, 350));
+    res = { pressed: String(params.key || "Enter") };
+  } else {
+    // Fallback content.js (juga dipakai untuk elemen di dalam sub-iframe f<fid>_e<N>).
+    const targetFrameId = parsedTarget?.kind === "subframe" ? parsedTarget.frameId : 0;
+    const localParams = parsedTarget?.kind === "subframe"
+      ? { ...params, ref: parsedTarget.localRef }
+      : params;
+    await ensureContentScript(tab.id, targetFrameId !== 0);
+    try {
+      res = await chrome.tabs.sendMessage(tab.id, { type: "COCOA_CMD", action, params: localParams }, { frameId: targetFrameId });
+    } catch (err) {
+      // Halaman pindah di tengah aksi (klik link biasa / submit form): port pesan tertutup. Itu bukan gagal.
+      if (mayNavigate && /port closed|Receiving end does not exist|back\/forward cache|message channel/i.test(err?.message || "")) {
+        return await readAfterLoad(tab.id, cfg, { navigated: true, afterAction: action });
+      }
+      throw err;
+    }
+    if (res?.__cocoaError) throw new Error(res.__cocoaError);
+  }
+
+  // Link target=_blank dari jalur content.js
   if (res?.openInNewTab) {
     const blockedNew = isUrlBlocked(res.openInNewTab, cfg.blockedDomains);
     if (blockedNew) throw new Error(blockedNew);
@@ -336,7 +739,9 @@ async function executeCommand(action, params = {}, cfg) {
       return await readAfterLoad(tab.id, cfg, { ...pickActionInfo(res), navigated: true });
     }
   }
-  return res;
+
+  const snap = await readTabFull(tab.id);
+  return { ...snap, ...pickActionInfo(res), ...(res?.inputAfter !== undefined ? { inputAfter: res.inputAfter } : {}), ...(res?.warning ? { warning: res.warning } : {}) };
 }
 
 function pickActionInfo(res) {
@@ -347,18 +752,17 @@ function pickActionInfo(res) {
 
 async function readAfterLoad(tabId, cfg, extra = {}) {
   await waitTabComplete(tabId, 15000);
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 450));
   const updated = await chrome.tabs.get(tabId);
   const blockedAfter = isUrlBlocked(updated.url, cfg.blockedDomains);
   if (blockedAfter) throw new Error(blockedAfter);
-  await ensureContentScript(updated.id);
-  const snap = await chrome.tabs.sendMessage(updated.id, {
-    type: "COCOA_CMD",
-    action: "read_page",
-    params: { statusText: "Membaca halaman..." },
-  });
-  if (snap?.__cocoaError) throw new Error(snap.__cocoaError);
-  return { ...extra, tabId: updated.id, ...snap };
+  let snap = await readTabFull(updated.id, "Membaca halaman...");
+  // Tunggu sebentar jika SPA (seperti X Chat / React) baru render kerangka awal.
+  if ((snap.elements?.length || 0) <= 18 && String(snap.text || "").length < 300) {
+    await new Promise((r) => setTimeout(r, 1200));
+    snap = await readTabFull(updated.id, "Membaca halaman...");
+  }
+  return { ...extra, ...snap };
 }
 
 async function postJson(url, token, body) {

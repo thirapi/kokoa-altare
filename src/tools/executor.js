@@ -671,6 +671,12 @@ export async function executeTool(name, args, env, chatId) {
         ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
       });
     }
+    case "browserScreenshot": {
+      const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
+      return await bridge.dispatchCommand(chatId, "screenshot", {
+        ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
+      });
+    }
     case "browserNavigate": {
       let parsed;
       try { parsed = new URL(String(args.url || "")); } catch (_) {
@@ -687,9 +693,14 @@ export async function executeTool(name, args, env, chatId) {
       });
     }
     case "browserClick": {
+      const hasCoords = args.x !== undefined && args.y !== undefined;
+      if (!args.ref && !hasCoords) {
+        throw new Error("browserClick wajib menyertakan 'ref' atau koordinat 'x' dan 'y'.");
+      }
       const bridge = env?.BROWSER_BRIDGE || getBrowserBridge();
       return await bridge.dispatchCommand(chatId, "click", {
-        ref: String(args.ref || ""),
+        ...(args.ref ? { ref: String(args.ref) } : {}),
+        ...(hasCoords ? { x: Number(args.x), y: Number(args.y) } : {}),
         ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
         ...(args.description ? { description: String(args.description) } : {}),
       });
@@ -709,6 +720,7 @@ export async function executeTool(name, args, env, chatId) {
       return await bridge.dispatchCommand(chatId, "scroll", {
         direction: String(args.direction || "down"),
         ...(args.amount !== undefined ? { amount: Number(args.amount) } : {}),
+        ...(args.x !== undefined && args.y !== undefined ? { x: Number(args.x), y: Number(args.y) } : {}),
         ...(args.tabId !== undefined ? { tabId: Number(args.tabId) } : {}),
       });
     }
