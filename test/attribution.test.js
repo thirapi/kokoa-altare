@@ -48,8 +48,8 @@ describe("atribusi ala Claude: kamu author, Cocoa co-author", () => {
 
   it("PR dari bot diberi footer", async () => {
     await executeTool("createPullRequest", { owner: "o", repo: "r", title: "t", head: "h", base: "main", body: "isi" }, {}, "1");
-    expect(callGitHubAPI.mock.calls.at(-1)[3].body).toBe("isi\n\n---\n🤖 Dibuat bersama Cocoa");
-    expect(withPrFooter(withPrFooter("a"))).toBe("a\n\n---\n🤖 Dibuat bersama Cocoa");
+    expect(callGitHubAPI.mock.calls.at(-1)[3].body).toBe("isi\n\n---\nDibuat bersama Cocoa");
+    expect(withPrFooter(withPrFooter("a"))).toBe("a\n\n---\nDibuat bersama Cocoa");
   });
 });
 

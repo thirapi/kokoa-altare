@@ -27,7 +27,7 @@ export function withCoAuthor(message, env = {}) {
   return `${msg}\n\n${trailer}`;
 }
 
-export const PR_FOOTER = "🤖 Dibuat bersama Cocoa";
+export const PR_FOOTER = "Dibuat bersama Cocoa";
 
 export function withPrFooter(body) {
   const b = String(body || "").trimEnd();

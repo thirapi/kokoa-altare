@@ -283,8 +283,8 @@ export async function handleWebhook(request, env, ctx) {
           }
           const lines = statuses.map((s) => {
             const st = s.connected
-              ? `✅ ${s.toolCount} tool`
-              : (s.needsAuth ? `🔐 perlu auth (/mcp auth ${escHtml(s.name)})` : `❌ ${escHtml(s.error || "offline")}`);
+              ? `${s.toolCount} tool`
+              : (s.needsAuth ? `perlu auth (/mcp auth ${escHtml(s.name)})` : `gagal: ${escHtml(s.error || "offline")}`);
             return `• <b>${escHtml(s.name)}</b> (${escHtml(s.transport)}) — ${st}${s.readOnly ? " [read-only]" : ""}`;
           });
           return `<b>Status Server MCP (${toolCount} tool):</b>\n\n${lines.join("\n")}`;
@@ -332,8 +332,8 @@ export async function handleWebhook(request, env, ctx) {
               env.TELEGRAM_BOT_TOKEN,
               chatId,
               status?.connected
-                ? `✅ MCP <b>${escHtml(cleanName)}</b> terpasang (${status.toolCount} tool aktif).`
-                : `⚠️ MCP <b>${escHtml(cleanName)}</b> disimpan, tapi belum tersambung: ${escHtml(status?.error || "offline")}`,
+                ? `MCP <b>${escHtml(cleanName)}</b> terpasang (${status.toolCount} tool aktif).`
+                : `MCP <b>${escHtml(cleanName)}</b> disimpan, tapi belum tersambung: ${escHtml(status?.error || "offline")}`,
             );
             return;
           }
@@ -373,7 +373,7 @@ export async function handleWebhook(request, env, ctx) {
             const done = await completeMcpOAuth({ code: parsed.code, state: parsed.state, env, store: mgr.getOAuthStore?.() });
             const statuses = await mgr.reload();
             const cnt = statuses.find((s) => s.name === done.serverName)?.toolCount || 0;
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `✅ MCP <b>${escHtml(done.serverName)}</b> berhasil terhubung (${cnt} tool aktif)!`);
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `MCP <b>${escHtml(done.serverName)}</b> berhasil terhubung (${cnt} tool aktif)!`);
             return;
           }
 
@@ -387,7 +387,7 @@ export async function handleWebhook(request, env, ctx) {
             await sendTelegramMessage(
               env.TELEGRAM_BOT_TOKEN,
               chatId,
-              res.removed ? `🗑️ MCP <b>${escHtml(res.name)}</b> dihapus (${mgr.getToolCount()} tool tersisa).` : `server MCP <b>${escHtml(res.name)}</b> tidak ditemukan.`,
+              res.removed ? `MCP <b>${escHtml(res.name)}</b> dihapus (${mgr.getToolCount()} tool tersisa).` : `server MCP <b>${escHtml(res.name)}</b> tidak ditemukan.`,
             );
             return;
           }
@@ -435,14 +435,14 @@ export async function handleWebhook(request, env, ctx) {
               await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `routine #${argId} tidak ditemukan.`);
               return;
             }
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `⏳ menjalankan routine <b>#${argId} ${escHtml(routine.name)}</b>...`);
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `menjalankan routine <b>#${argId} ${escHtml(routine.name)}</b>...`);
             const outcome = await runRoutine(routine, env);
             if (outcome.status === "no_alert") {
-              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `✅ routine <b>#${argId}</b> selesai: tidak ada alert baru (<code>[NO_ALERT]</code>).`);
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `routine <b>#${argId}</b> selesai: tidak ada alert baru (<code>[NO_ALERT]</code>).`);
             } else if (outcome.status === "busy") {
-              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `⏳ chat sedang sibuk memproses pesan lain, coba lagi sebentar.`);
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `chat sedang sibuk memproses pesan lain, coba lagi sebentar.`);
             } else if (outcome.status === "error") {
-              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `❌ routine <b>#${argId}</b> gagal: ${escHtml(outcome.error || "unknown")}`);
+              await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `routine <b>#${argId}</b> gagal: ${escHtml(outcome.error || "unknown")}`);
             }
             return;
           }
@@ -456,7 +456,7 @@ export async function handleWebhook(request, env, ctx) {
             await sendTelegramMessage(
               env.TELEGRAM_BOT_TOKEN,
               chatId,
-              ok ? `routine #${argId} ${sub === "on" ? "diaktifkan 🟢" : "dijeda ⏸️"}.` : `routine #${argId} tidak ditemukan.`,
+              ok ? `routine #${argId} ${sub === "on" ? "diaktifkan" : "dijeda"}.` : `routine #${argId} tidak ditemukan.`,
             );
             return;
           }
@@ -470,7 +470,7 @@ export async function handleWebhook(request, env, ctx) {
             await sendTelegramMessage(
               env.TELEGRAM_BOT_TOKEN,
               chatId,
-              ok ? `🗑️ routine #${argId} dihapus.` : `routine #${argId} tidak ditemukan.`,
+              ok ? `routine #${argId} dihapus.` : `routine #${argId} tidak ditemukan.`,
             );
             return;
           }
@@ -513,9 +513,9 @@ export async function handleWebhook(request, env, ctx) {
             const lines = [
               `<b>Browser Companion (${escHtml(origin)})</b>`,
               st.connected
-                ? `• Status: 🟢 <b>Terhubung</b> (${escHtml(st.browser)} v${escHtml(st.version)})`
-                : "• Status: 🔴 <b>Offline</b> (buka Chrome/Brave dengan Cocoa Extension aktif)",
-              `• Mode Approval: ${auto ? "⚡ Auto-approve sesi aktif" : "🛡️ Wajib konfirmasi tombol tiap aksi"}`,
+                ? `• Status: <b>Terhubung</b> (${escHtml(st.browser)} v${escHtml(st.version)})`
+                : "• Status: <b>Offline</b> (buka Chrome/Brave dengan Cocoa Extension aktif)",
+              `• Mode Approval: ${auto ? "Auto-approve sesi aktif" : "Wajib konfirmasi tombol tiap aksi"}`,
               "",
               "Perintah:",
               "• <code>/browser pair</code> — buat pairing token baru",
@@ -545,14 +545,14 @@ export async function handleWebhook(request, env, ctx) {
             await sendTelegramMessage(
               env.TELEGRAM_BOT_TOKEN,
               chatId,
-              `⚡ Mode auto-approve browser aktif selama <b>${res.minutes} menit</b>. (Catatan: jika halaman mengandung pola prompt injection, izin tombol tetap diminta. Ketik <code>/browser lock</code> untuk kunci kembali kapan saja.)`,
+              `Mode auto-approve browser aktif selama <b>${res.minutes} menit</b>. (Catatan: jika halaman mengandung pola prompt injection, izin tombol tetap diminta. Ketik <code>/browser lock</code> untuk kunci kembali kapan saja.)`,
             );
             return;
           }
 
           if (sub === "lock") {
             await revokeBrowserAutoSession(env, chatId);
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🛡️ Mode ketat aktif: setiap aksi tulis browser wajib konfirmasi tombol Telegram.");
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Mode ketat aktif: setiap aksi tulis browser wajib konfirmasi tombol Telegram.");
             return;
           }
 
@@ -560,13 +560,13 @@ export async function handleWebhook(request, env, ctx) {
             bridge.abortSession(chatId, "telegram_stop");
             await revokeBrowserAutoSession(env, chatId);
             cancelActiveRun(chatId);
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🛑 Aksi browser dihentikan.");
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Aksi browser dihentikan.");
             return;
           }
 
           if (sub === "revoke") {
             await revokeBrowserPairToken(env, chatId, bridge);
-            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "🗑️ Pairing token browser dicabut dan koneksi diputus.");
+            await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "Pairing token browser dicabut dan koneksi diputus.");
             return;
           }
 
@@ -610,25 +610,25 @@ export async function handleWebhook(request, env, ctx) {
         const inlineKeyboard = {
           inline_keyboard: [
             [
-              { text: "📊 Status Kuota", callback_data: "/quota" },
-              { text: "🔄 Reset Chat", callback_data: "/reset" }
+              { text: "Status Kuota", callback_data: "/quota" },
+              { text: "Reset Chat", callback_data: "/reset" }
             ],
             [
-              { text: "📝 Mode Plan", callback_data: "/plan" },
-              { text: "🔨 Mode Build", callback_data: "/build" }
+              { text: "Mode Plan", callback_data: "/plan" },
+              { text: "Mode Build", callback_data: "/build" }
             ],
             [
-              { text: "🔍 Skill: Review PR", callback_data: "/skill review-pr" },
-              { text: "📋 Skill: Trello", callback_data: "/skill trello-triage" }
+              { text: "Skill: Review PR", callback_data: "/skill review-pr" },
+              { text: "Skill: Trello", callback_data: "/skill trello-triage" }
             ],
             [
-              { text: "🗺️ Skill: Repo Tour", callback_data: "/skill repo-tour" },
-              { text: "🐞 Debug Logs", callback_data: "/logs" }
+              { text: "Skill: Repo Tour", callback_data: "/skill repo-tour" },
+              { text: "Debug Logs", callback_data: "/logs" }
             ],
             [
-              { text: "🔓 Unblock Cooldown", callback_data: "/unblock" },
-              { text: "🗜️ Compact Chat", callback_data: "/compact" },
-              { text: "🛑 Stop Tugas", callback_data: "/cancel" }
+              { text: "Unblock Cooldown", callback_data: "/unblock" },
+              { text: "Compact Chat", callback_data: "/compact" },
+              { text: "Stop Tugas", callback_data: "/cancel" }
             ]
           ]
         };
@@ -756,7 +756,7 @@ export async function handleWebhook(request, env, ctx) {
           ctx.waitUntil(sendTelegramMessage(
             env.TELEGRAM_BOT_TOKEN,
             chatId,
-            "🧭 arahanmu diteruskan ke proses yang sedang jalan...",
+            "arahanmu diteruskan ke proses yang sedang jalan...",
           ));
           return new Response("OK", { status: 200 });
         }

@@ -180,7 +180,6 @@ export function isNoAlertResponse(text) {
 const escHtml = (s) => String(s ?? "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
 
 export function formatRoutineSummary(routine) {
-  const statusIcon = routine.enabled ? "🟢" : "⏸️";
   const sched = routine.schedule_type === "daily"
     ? `harian ${routine.schedule_value} WIB`
     : `tiap ${routine.schedule_value} menit${routine.window_start && routine.window_end ? ` (${routine.window_start}-${routine.window_end} WIB)` : ""}`;
@@ -189,7 +188,7 @@ export function formatRoutineSummary(routine) {
     : "";
   const flags = routine.silent_if_ok ? " · senyap jika normal" : "";
   const last = routine.last_status ? ` · terakhir: ${escHtml(routine.last_status)}` : "";
-  return `${statusIcon} <b>#${routine.id} ${escHtml(routine.name)}</b> — ${escHtml(sched)}${escHtml(days)}${flags}${last}`;
+  return `<b>#${routine.id} ${escHtml(routine.name)}</b>${routine.enabled ? "" : " [dijeda]"} — ${escHtml(sched)}${escHtml(days)}${flags}${last}`;
 }
 
 export async function runRoutine(routine, env, options = {}) {

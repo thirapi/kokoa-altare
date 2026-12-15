@@ -55,7 +55,7 @@ describe("menjalankan test", () => {
     const fail = runProjectTests({ dir: repo({ "package.json": '{"scripts":{"test":"echo boom-gagal && exit 3"}}' }) });
     expect(fail).toMatchObject({ ran: true, ok: false });
     expect(fail.output).toContain("boom-gagal");
-    expect(testReportMarkdown(fail)).toMatch(/❌ GAGAL/);
+    expect(testReportMarkdown(fail)).toMatch(/GAGAL/);
     expect(testReportMarkdown({ ran: false })).toMatch(/Tidak ada test/);
   }, 60000);
 
@@ -74,7 +74,7 @@ describe("menjalankan test", () => {
     expect(res.steps.map((s) => [s.name, s.ok])).toEqual([["lint", true], ["test", false]]);
     const md = testReportMarkdown(res);
     expect(md).toContain("Verifikasi otomatis");
-    expect(md).toContain("**lint** ✅");
-    expect(md).toContain("**test** ❌");
+    expect(md).toContain("**lint** lulus");
+    expect(md).toContain("**test** GAGAL");
   }, 60000);
 });

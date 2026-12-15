@@ -1106,7 +1106,7 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
         const nonFinishCalls = [];
         let finishTaskCall = null;
         for (const call of functionCalls) {
-          console.log(`\n🛠️ Agent memanggil tool: ${call.name}`);
+          console.log(`\nAgent memanggil tool: ${call.name}`);
           if (call.name === "finishTask") {
             finishTaskCall = { name: call.name, args: call.args || {} };
           } else {
@@ -1207,7 +1207,7 @@ Format keluaran kamu HARUS berupa JSON valid dengan skema berikut:
                       commitMessage: args.commitMessage || "chore: partial changes",
                       branchName: args.branchName || `auto-fix/${Date.now()}`,
                       prTitle: args.prTitle || "Auto-fix (partial)",
-                      prBody: (args.prBody || "") + `\n\n⚠️ Catatan: tugas force-finish karena stuck setelah ${loopCount} langkah. Mungkin ada yang terlewat.`,
+                      prBody: (args.prBody || "") + `\n\nCatatan: tugas force-finish karena stuck setelah ${loopCount} langkah. Mungkin ada yang terlewat.`,
                       hasModifications: args.hasModifications || !!lastNonFinishTool,
                       _testResult: lastTestResult,
                     };

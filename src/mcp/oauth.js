@@ -362,8 +362,8 @@ export async function beginMcpOAuthPrompt({
     await sendMessage(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
-      `🔐 MCP <b>${esc(serverName)}</b> butuh login OAuth.\n\nklik tombol di bawah untuk mengizinkan akses! <i>(bila halaman callback gagal dibuka karena DNS, salin URL redirect-nya dan kirim /mcp callback &lt;url&gt;)</i>`,
-      { inline_keyboard: [[{ text: `🔗 Login & Hubungkan ${serverName}`, url: started.authUrl }]] },
+      `MCP <b>${esc(serverName)}</b> butuh login OAuth.\n\nklik tombol di bawah untuk mengizinkan akses! <i>(bila halaman callback gagal dibuka karena DNS, salin URL redirect-nya dan kirim /mcp callback &lt;url&gt;)</i>`,
+      { inline_keyboard: [[{ text: `Login & Hubungkan ${serverName}`, url: started.authUrl }]] },
     );
   }
   return started;

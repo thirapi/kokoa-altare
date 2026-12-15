@@ -141,7 +141,7 @@ describe("processMessage di Altare", () => {
 });
 
 describe("notifikasi proses", () => {
-  const isProgress = (t) => t === "Cocoa sedang bekerja... ⏳";
+  const isProgress = (t) => t === "Cocoa sedang bekerja...";
 
   it("kerjaan lama -> notifikasi muncul lalu dihapus sebelum jawaban", async () => {
     const { deleteTelegramMessage } = await import("../src/services/telegram.js");

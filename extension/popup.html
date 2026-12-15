@@ -4,71 +4,116 @@
   <meta charset="utf-8" />
   <title>Cocoa Browser Companion</title>
   <style>
+    :root {
+      --ink: #1f1a17;
+      --ink-soft: #3a322d;
+      --muted: #6b625c;
+      --paper: #ffffff;
+      --panel: #f6f3f1;
+      --line: rgba(31, 26, 23, 0.12);
+      --line-strong: rgba(31, 26, 23, 0.28);
+      --cocoa: #8a4b2a;
+      --ok: #2f7a4b;
+      --warn: #a8641a;
+      --danger: #c2412d;
+      --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+    }
     * { box-sizing: border-box; }
     body {
-      width: 340px; margin: 0; padding: 14px;
-      background: #0f172a; color: #f8fafc;
-      font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      width: 340px; margin: 0; padding: 16px;
+      background: var(--paper); color: var(--ink);
+      font: 400 13px/1.45 var(--font);
+      -webkit-font-smoothing: antialiased;
     }
-    h1 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
-    .badge {
-      font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 700;
-      background: #334155; color: #cbd5e1;
-    }
-    .badge.connected { background: #166534; color: #dcfce7; }
-    .badge.connecting { background: #92400e; color: #fef3c7; }
-    .badge.error { background: #991b1b; color: #fee2e2; }
-    label { display: block; font-size: 11.5px; color: #94a3b8; margin: 10px 0 4px; font-weight: 600; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    h1 { margin: 0; font: 600 16px/1.2 var(--font); letter-spacing: -0.01em; }
+    .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+    .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #b8b0aa; }
+    .status.connected { color: var(--ok); }
+    .status.connected::before { background: var(--ok); }
+    .status.connecting { color: var(--warn); }
+    .status.connecting::before { background: var(--warn); }
+    .status.error { color: var(--danger); }
+    .status.error::before { background: var(--danger); }
+
+    .field + .field { margin-top: 12px; }
+    label { display: block; margin: 0 0 5px; font: 500 12.5px/1.3 var(--font); color: var(--ink); }
+    .hint { color: var(--muted); font-weight: 400; }
     input, textarea {
-      width: 100%; border: 1px solid #334155; border-radius: 8px;
-      background: #1e293b; color: #f8fafc; padding: 7px 9px;
-      font: 12px/1.35 ui-monospace, SFMono-Regular, monospace;
+      width: 100%; margin: 0; padding: 8px 10px;
+      border: 0; border-radius: 8px;
+      background: var(--paper); color: var(--ink);
+      box-shadow: inset 0 0 0 1px var(--line);
+      font: 400 13px/1.4 var(--font);
+      outline: none;
+      transition: box-shadow 120ms ease;
     }
-    textarea { min-height: 62px; resize: vertical; }
-    .row { display: flex; gap: 8px; margin-top: 12px; }
+    input:hover, textarea:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+    input:focus, textarea:focus { box-shadow: inset 0 0 0 1px var(--ink), 0 0 0 3px rgba(31, 26, 23, 0.08); }
+    #token { font-family: var(--mono); font-size: 12px; }
+    textarea { min-height: 76px; resize: vertical; }
+
+    .actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 16px; }
     button {
-      flex: 1; border: 0; border-radius: 8px; padding: 8px 10px;
-      font: 600 12.5px/1.2 system-ui, sans-serif; cursor: pointer;
+      height: 36px; padding: 0 14px; border: 0; border-radius: 999px; cursor: pointer;
+      font: 500 13px/1 var(--font);
+      transition: background 120ms ease, box-shadow 120ms ease, color 120ms ease;
     }
-    .btn-primary { background: #ea580c; color: #fff; }
-    .btn-primary:hover { background: #c2410c; }
-    .btn-secondary { background: #334155; color: #f8fafc; }
-    .btn-danger { background: #dc2626; color: #fff; margin-top: 8px; width: 100%; }
-    .note {
-      margin-top: 10px; padding: 8px 10px; border-radius: 8px;
-      background: #1e293b; color: #cbd5e1; font-size: 11.5px;
+    .btn-primary { background: var(--ink); color: #fff; }
+    .btn-primary:hover { background: var(--ink-soft); }
+    .btn-secondary { background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+    .btn-secondary:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+    .btn-danger { width: 100%; margin-top: 8px; background: var(--paper); color: var(--danger); box-shadow: inset 0 0 0 1px rgba(194, 65, 45, 0.35); }
+    .btn-danger:hover { background: var(--danger); color: #fff; box-shadow: none; }
+    button:focus-visible { outline: 2px solid var(--cocoa); outline-offset: 2px; }
+
+    .err { min-height: 18px; margin-top: 8px; color: var(--danger); font-size: 12.5px; }
+    .err:empty { min-height: 0; margin: 0; }
+
+    .steps {
+      margin: 14px 0 0; padding: 12px 14px 12px 30px; border-radius: 12px;
+      background: var(--panel); color: var(--muted); font-size: 12.5px;
     }
-    .err { color: #fca5a5; font-size: 11.5px; margin-top: 6px; min-height: 16px; }
+    .steps li + li { margin-top: 4px; }
+    .steps b { color: var(--ink); font-weight: 500; }
+    code { font: 12px/1 var(--mono); color: var(--ink); }
   </style>
 </head>
 <body>
-  <h1>
-    <span>🐾 Cocoa Browser</span>
-    <span id="statusBadge" class="badge">OFF</span>
-  </h1>
+  <header>
+    <h1>Cocoa Browser</h1>
+    <span id="statusBadge" class="status">Tidak aktif</span>
+  </header>
 
-  <label for="serverUrl">Server URL</label>
-  <input id="serverUrl" type="url" placeholder="https://cocoa.insm.web.id" />
+  <div class="field">
+    <label for="serverUrl">Server</label>
+    <input id="serverUrl" type="url" placeholder="https://cocoa.insm.web.id" />
+  </div>
 
-  <label for="token">Pairing Token (dari /browser pair)</label>
-  <input id="token" type="password" placeholder="cocoa_br_..." />
+  <div class="field">
+    <label for="token">Token pairing <span class="hint">dari /browser pair</span></label>
+    <input id="token" type="password" placeholder="cocoa_br_..." autocomplete="off" spellcheck="false" />
+  </div>
 
-  <label for="blockedDomains">Domain Diblokir (1 per baris)</label>
-  <textarea id="blockedDomains"></textarea>
+  <div class="field">
+    <label for="blockedDomains">Domain yang tidak boleh disentuh <span class="hint">satu per baris</span></label>
+    <textarea id="blockedDomains" spellcheck="false"></textarea>
+  </div>
 
-  <div class="row">
-    <button id="saveBtn" class="btn-primary" type="button">Simpan &amp; Hubungkan</button>
+  <div class="actions">
+    <button id="saveBtn" class="btn-primary" type="button">Simpan dan hubungkan</button>
     <button id="pauseBtn" class="btn-secondary" type="button">Putus</button>
   </div>
-  <button id="stopBtn" class="btn-danger" type="button">🛑 Stop Aksi Aktif</button>
+  <button id="stopBtn" class="btn-danger" type="button">Hentikan aksi yang berjalan</button>
 
-  <div id="errBox" class="err"></div>
+  <div id="errBox" class="err" role="alert"></div>
 
-  <div class="note">
-    1. Ketik <b>/browser pair</b> di Telegram Cocoa.<br />
-    2. Tempel token di atas lalu klik <b>Simpan &amp; Hubungkan</b>.<br />
-    3. Suruh Cocoa di Telegram: <i>"buka web X dan klik tombol Y"</i>.
-  </div>
+  <ol class="steps">
+    <li>Ketik <code>/browser pair</code> di chat Cocoa di Telegram.</li>
+    <li>Tempel tokennya di atas, lalu <b>Simpan dan hubungkan</b>.</li>
+    <li>Minta Cocoa, misalnya "buka tokopedia dan cari kabel USB-C".</li>
+  </ol>
 
   <script src="popup.js"></script>
 </body>

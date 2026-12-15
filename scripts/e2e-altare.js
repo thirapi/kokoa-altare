@@ -114,11 +114,11 @@ for (const sc of scenarios) {
   for (const step of sc.steps) {
     const res = await say(step);
     out.push(res);
-    console.log(`\n▶ ${step}\n  ⏱ ${(res.ms / 1000).toFixed(1)}s\n  ◀ ${strip(res.text.join(" | ")).slice(0, 400) || "(tidak ada balasan)"}`);
+    console.log(`\n▶ ${step}\n  waktu ${(res.ms / 1000).toFixed(1)}s\n  ◀ ${strip(res.text.join(" | ")).slice(0, 400) || "(tidak ada balasan)"}`);
   }
   let ok = false;
   try { ok = !isErrorReply(out) && !!sc.check(out); } catch (e) { console.log("  cek error:", e.message); }
-  console.log(`  ${ok ? "✅ LULUS" : "❌ GAGAL"}: ${sc.name}`);
+  console.log(`  ${ok ? "LULUS" : "GAGAL"}: ${sc.name}`);
   if (!ok) failed++;
 }
 
@@ -129,7 +129,7 @@ if (!only || only.includes("cron reminder")) {
   const from = sent.length;
   await host.runCron(Date.now());
   const ok = sent.slice(from).some((x) => x.method === "sendMessage" && /tes cron e2e/.test(x.body.text || ""));
-  console.log(`\n  ${ok ? "✅ LULUS" : "❌ GAGAL"}: cron reminder`);
+  console.log(`\n  ${ok ? "LULUS" : "GAGAL"}: cron reminder`);
   if (!ok) failed++;
 }
 

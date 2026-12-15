@@ -12,3 +12,4 @@ target_workspace/
 .env*
 mp3-cache/
 .data/
+.claude/

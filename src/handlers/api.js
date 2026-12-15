@@ -140,7 +140,7 @@ export async function handleAPI(request, env, ctx) {
         await sendTelegramMessage(
           env.TELEGRAM_BOT_TOKEN,
           auth.chatId,
-          "🛑 Aksi browser dihentikan dari tombol Stop di ekstensi Chrome/Brave.",
+          "Aksi browser dihentikan dari tombol Stop di ekstensi Chrome/Brave.",
         );
       }
       return new Response(JSON.stringify({ ok: true }), {

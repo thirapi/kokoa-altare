@@ -136,7 +136,7 @@ describe("tool yang disetujui tapi gagal", () => {
     });
     fetchGeminiGenerate.mockResolvedValueOnce(model([{ text: "review selesai, komentar sudah aku kirim" }]));
     const done = await runLoop(PROMPT, paused.approval.snapshot);
-    expect(done.finalText).toMatch(/^⚠️ mergePullRequest yang kamu setujui GAGAL dijalankan: .*403.*izin write/);
+    expect(done.finalText).toMatch(/^mergePullRequest yang kamu setujui GAGAL dijalankan: .*403.*izin write/);
     expect(done.finalText).toContain("review selesai");
   });
 });
@@ -168,7 +168,7 @@ describe("reviewer independen", () => {
       .mockResolvedValueOnce(model([{ functionCall: { name: "getPRDiff", args: PR } }]))
       .mockResolvedValueOnce(model([{ text: "aman" }, { functionCall: { name: "mergePullRequest", args: PR } }]));
     const data = await runLoop();
-    expect(data.approval.reason).toContain("reviewer independen (gemini/m): ✅ approve");
+    expect(data.approval.reason).toContain("reviewer independen (gemini/m): approve");
   });
 
   it("reviewer tidak melihat persona/tools — hanya diff", async () => {

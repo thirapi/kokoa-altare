@@ -136,12 +136,12 @@ export function isDangerousBrowserAction(toolName, args = {}) {
 
 export function approvalButtons(approvalId, toolName = "") {
   const rows = [[
-    { text: "✅ gas lanjut", callback_data: `approve:${approvalId}` },
-    { text: "❌ batalin", callback_data: `deny:${approvalId}` },
+    { text: "Gas lanjut", callback_data: `approve:${approvalId}` },
+    { text: "Batalin", callback_data: `deny:${approvalId}` },
   ]];
   if (String(toolName || "").startsWith("browser")) {
     rows.push([
-      { text: "⚡ izinkan sesi ini (15 mnt)", callback_data: `approve_session:${approvalId}` },
+      { text: "Izinkan sesi ini (15 mnt)", callback_data: `approve_session:${approvalId}` },
     ]);
   }
   return { inline_keyboard: rows };

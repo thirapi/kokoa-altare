@@ -32,113 +32,139 @@
     const shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `
       <style>
-        @keyframes cocoaPulse {
-          0%, 100% { box-shadow: inset 0 0 0 3px rgba(245, 130, 32, 0.85), inset 0 0 28px rgba(245, 130, 32, 0.25); }
-          50% { box-shadow: inset 0 0 0 4px rgba(251, 146, 60, 1), inset 0 0 40px rgba(245, 130, 32, 0.42); }
-        }
-        @keyframes cocoaRipple {
-          0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.95; }
-          100% { transform: translate(-50%, -50%) scale(2.2); opacity: 0; }
+        :host { all: initial; }
+        * { box-sizing: border-box; }
+        .root {
+          --ink: #1f1a17;
+          --ink-soft: #3a322d;
+          --muted: #6b625c;
+          --paper: #ffffff;
+          --line: rgba(31, 26, 23, 0.12);
+          --cocoa: #8a4b2a;
+          --cocoa-wash: rgba(138, 75, 42, 0.08);
+          --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+          font: 400 13px/1.45 var(--font);
+          color: var(--ink);
+          -webkit-font-smoothing: antialiased;
         }
         .frame {
           position: fixed; inset: 0; pointer-events: none;
-          animation: cocoaPulse 2.2s ease-in-out infinite;
-          transition: opacity 0.25s ease;
+          box-shadow: inset 0 0 0 2px var(--cocoa);
         }
         .pill {
-          position: fixed; top: 14px; right: 16px;
-          display: inline-flex; align-items: center; gap: 10px;
-          padding: 7px 12px; border-radius: 999px;
-          background: rgba(17, 24, 39, 0.92); color: #fff7ed;
-          border: 1px solid rgba(251, 146, 60, 0.65);
-          box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
-          font: 600 12.5px/1.2 system-ui, -apple-system, sans-serif;
-          pointer-events: auto; backdrop-filter: blur(8px);
+          position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+          display: inline-flex; align-items: center; gap: 12px;
+          height: 36px; padding: 0 4px 0 14px; border-radius: 999px;
+          background: var(--ink); color: #f5f1ee;
+          box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(31, 26, 23, 0.22);
+          font: 500 13px/1 var(--font);
+          max-width: calc(100vw - 32px);
+          pointer-events: auto;
         }
-        .dot {
-          width: 8px; height: 8px; border-radius: 50%;
-          background: #fb923c; box-shadow: 0 0 8px #fb923c;
-        }
+        .status-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .stop-btn {
-          border: 0; border-radius: 999px; padding: 4px 10px;
-          background: #ef4444; color: #fff; cursor: pointer;
-          font: 700 11.5px/1.2 system-ui, sans-serif;
+          height: 28px; padding: 0 12px; border: 0; border-radius: 999px;
+          background: rgba(255, 255, 255, 0.12); color: #fff; cursor: pointer;
+          font: 500 12.5px/1 var(--font);
+          transition: background 120ms ease;
         }
-        .stop-btn:hover { background: #dc2626; }
+        .stop-btn:hover { background: #c2412d; }
         .cursor {
           position: fixed; top: 0; left: 0; pointer-events: none;
+          display: flex; align-items: flex-start;
           transform: translate3d(${lastCursorPos.x}px, ${lastCursorPos.y}px, 0);
-          transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
-          filter: drop-shadow(0 4px 8px rgba(0,0,0,0.45));
+          transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+          will-change: transform;
         }
+        .cursor-press {
+          display: flex; align-items: flex-start;
+          transform-origin: 2px 2px;
+          transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .cursor[data-pressed="true"] .cursor-press { transform: scale(0.88); transition-duration: 80ms; }
+        .cursor svg { display: block; margin: -2px 0 0 -2px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)); }
         .cursor-tag {
-          margin-left: 14px; margin-top: -4px;
-          padding: 2px 7px; border-radius: 6px;
-          background: #ea580c; color: #fff;
-          font: 700 11px/1.2 system-ui, sans-serif;
+          margin: 20px 0 0 -6px;
+          padding: 3px 8px; border-radius: 6px;
+          background: var(--cocoa); color: #fff;
+          font: 500 12px/1.2 var(--font);
           white-space: nowrap;
+          box-shadow: 0 2px 6px rgba(31, 26, 23, 0.18);
         }
         .highlight-box {
           position: fixed; pointer-events: none; border-radius: 6px;
-          border: 2px solid #fb923c; background: rgba(251, 146, 60, 0.14);
-          transition: all 180ms ease; opacity: 0;
-        }
-        .ripple {
-          position: fixed; width: 26px; height: 26px; border-radius: 50%;
-          border: 3px solid #fb923c; pointer-events: none;
+          box-shadow: 0 0 0 1.5px var(--cocoa);
+          background: var(--cocoa-wash);
+          transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease, opacity 180ms ease;
           opacity: 0;
         }
-        .ripple.active { animation: cocoaRipple 460ms ease-out forwards; }
+        @keyframes cocoaRipple {
+          0% { transform: translate(-50%, -50%) scale(0.4); opacity: 0.9; }
+          100% { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
+        }
+        .ripple {
+          position: fixed; width: 36px; height: 36px; border-radius: 50%;
+          border: 1.5px solid var(--cocoa); pointer-events: none; opacity: 0;
+        }
+        .ripple.active { animation: cocoaRipple 450ms cubic-bezier(0.25, 0.8, 0.25, 1) forwards; }
         .approval-card {
-          position: fixed; z-index: 2147483647; width: 292px;
-          padding: 11px 13px; border-radius: 12px;
-          background: rgba(15, 23, 42, 0.96); color: #f8fafc;
-          border: 1px solid rgba(251, 146, 60, 0.78);
-          box-shadow: 0 14px 32px rgba(0, 0, 0, 0.48);
-          font: 12.5px/1.4 system-ui, -apple-system, sans-serif;
-          pointer-events: auto; backdrop-filter: blur(10px);
+          position: fixed; z-index: 2147483647; width: 300px;
+          padding: 14px; border-radius: 12px;
+          background: var(--paper); color: var(--ink);
+          box-shadow: 0 0 0 1px var(--line), 0 12px 32px rgba(31, 26, 23, 0.18);
+          pointer-events: auto;
           display: none;
         }
         .approval-card.open { display: block; }
-        .approval-title { font-weight: 700; color: #fdba74; margin-bottom: 4px; font-size: 12px; }
+        .approval-title { font: 600 13.5px/1.3 var(--font); margin: 0 0 4px; }
         .approval-summary {
-          color: #e2e8f0; margin-bottom: 9px; word-break: break-word;
-          font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px;
-          max-height: 76px; overflow: hidden;
+          color: var(--muted); margin: 0 0 12px; word-break: break-word;
+          font-size: 12.5px; line-height: 1.45;
+          max-height: 74px; overflow: hidden;
         }
-        .approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
         .ap-btn {
-          border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer;
-          font: 600 11.5px/1.2 system-ui, sans-serif; color: #fff;
+          height: 32px; padding: 0 12px; border: 0; border-radius: 8px; cursor: pointer;
+          font: 500 12.5px/1 var(--font);
+          transition: background 120ms ease, box-shadow 120ms ease;
         }
-        .ap-allow { background: #16a34a; flex: 1; }
-        .ap-allow:hover { background: #15803d; }
-        .ap-deny { background: #dc2626; flex: 1; }
-        .ap-deny:hover { background: #b91c1c; }
-        .ap-session { background: #ea580c; width: 100%; }
-        .ap-session:hover { background: #c2410c; }
+        .ap-allow { background: var(--ink); color: #fff; }
+        .ap-allow:hover { background: var(--ink-soft); }
+        .ap-deny { background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+        .ap-deny:hover { box-shadow: inset 0 0 0 1px rgba(31, 26, 23, 0.28); }
+        .ap-session {
+          grid-column: 1 / -1; height: 28px; background: transparent; color: var(--cocoa);
+        }
+        .ap-session:hover { background: var(--cocoa-wash); }
+        @media (prefers-reduced-motion: reduce) {
+          .cursor, .cursor-press, .highlight-box { transition: none; }
+          .ripple.active { animation: none; }
+        }
       </style>
-      <div class="frame"></div>
-      <div class="highlight-box"></div>
-      <div class="ripple"></div>
-      <div class="cursor">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-          <path d="M4 3L19 10.5L12.3 13.1L9.7 19.8L4 3Z" fill="#fb923c" stroke="#111827" stroke-width="1.6" stroke-linejoin="round"/>
-        </svg>
-        <div class="cursor-tag">Cocoa</div>
-      </div>
-      <div class="pill">
-        <span class="dot"></span>
-        <span class="status-text">Cocoa siap...</span>
-        <button class="stop-btn" type="button">🛑 Stop</button>
-      </div>
-      <div class="approval-card">
-        <div class="approval-title">🐾 Cocoa minta izin</div>
-        <div class="approval-summary"></div>
-        <div class="approval-actions">
-          <button class="ap-btn ap-allow" data-decision="approve" type="button">✅ Izinkan</button>
-          <button class="ap-btn ap-deny" data-decision="deny" type="button">❌ Tolak</button>
-          <button class="ap-btn ap-session" data-decision="approve_session" type="button">⚡ Sesi ini (15 mnt)</button>
+      <div class="root">
+        <div class="frame"></div>
+        <div class="highlight-box"></div>
+        <div class="ripple"></div>
+        <div class="cursor" aria-hidden="true">
+          <div class="cursor-press">
+            <svg width="26" height="26" viewBox="0 0 22 22" fill="none">
+              <path d="M3 2.5 18 9.4 11.2 11.6 8.9 18.5Z" fill="#1f1a17" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            <div class="cursor-tag">Cocoa</div>
+          </div>
+        </div>
+        <div class="pill" role="status">
+          <span class="status-text">Cocoa siap</span>
+          <button class="stop-btn" type="button">Stop</button>
+        </div>
+        <div class="approval-card" role="dialog" aria-label="Cocoa minta izin">
+          <p class="approval-title">Cocoa minta izin</p>
+          <p class="approval-summary"></p>
+          <div class="approval-actions">
+            <button class="ap-btn ap-allow" data-decision="approve" type="button">Izinkan</button>
+            <button class="ap-btn ap-deny" data-decision="deny" type="button">Tolak</button>
+            <button class="ap-btn ap-session" data-decision="approve_session" type="button">Izinkan semua aksi selama 15 menit</button>
+          </div>
         </div>
       </div>
     `;
@@ -198,7 +224,7 @@
 
   function showStatus(text, autoHideMs = 10000) {
     const ov = ensureOverlay();
-    ov.statusText.textContent = String(text || "Cocoa aktif...");
+    ov.statusText.textContent = String(text || "Cocoa aktif");
     if (hideTimer) clearTimeout(hideTimer);
     if (autoHideMs > 0) {
       hideTimer = setTimeout(removeOverlay, autoHideMs);
@@ -238,7 +264,10 @@
     ov.ripple.classList.remove("active");
     void ov.ripple.offsetWidth;
     ov.ripple.classList.add("active");
-    await new Promise((r) => setTimeout(r, 220));
+    ov.cursor.dataset.pressed = "true";
+    await new Promise((r) => setTimeout(r, 120));
+    ov.cursor.dataset.pressed = "false";
+    await new Promise((r) => setTimeout(r, 100));
   }
 
   function isElementVisible(el) {

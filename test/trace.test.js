@@ -91,7 +91,7 @@ describe("tracer", () => {
     expect(html).toContain("runtime: <b>altare</b>");
     expect(html).toContain("token: <b>1.5k</b> in / <b>250</b> out (cached: 500)");
     expect(html).toContain("1.5k→250 tok");
-    expect(html).toContain("✗ <code>tool</code> webFetch — 1.2s · ⚠️ &lt;script&gt;");
+    expect(html).toContain("✗ <code>tool</code> webFetch — 1.2s · error: &lt;script&gt;");
     expect(html).not.toContain("<script>");
     expect(formatTrace(null)).toMatch(/belum ada/);
   });

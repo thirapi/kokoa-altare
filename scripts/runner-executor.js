@@ -156,7 +156,7 @@ function createProgressReporter(repoLabel) {
       const now = Date.now();
       if (now - lastEditAt < 4000) return;
       lastEditAt = now;
-      const text = `⏳ Mengerjakan ${repoLabel} (langkah ${stepCount}):\n${recent.join("\n")}`.slice(0, 3800);
+      const text = `Mengerjakan ${repoLabel} (langkah ${stepCount}):\n${recent.join("\n")}`.slice(0, 3800);
       try {
         await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`, {
           method: "POST",
@@ -384,7 +384,7 @@ async function main() {
         instruction: safeInstruction,
         analysis: analysisText,
       });
-      await sendTelegramUpdate(`✅ Analisis untuk \`${TARGET_REPO}\` selesai:\n\n${analysisText}`);
+      await sendTelegramUpdate(`Analisis untuk \`${TARGET_REPO}\` selesai:\n\n${analysisText}`);
       return;
     }
 
@@ -392,7 +392,7 @@ async function main() {
     const testResult = result._testResult || runProjectVerification({ env: sanitizedChildEnv() });
     if (testResult.ran) {
       const stepSummary = Array.isArray(testResult.steps) && testResult.steps.length > 0
-        ? testResult.steps.map((s) => `${s.name} ${s.ok ? "✅" : "❌"}`).join(", ")
+        ? testResult.steps.map((s) => `${s.name} ${s.ok ? "lulus" : "GAGAL"}`).join(", ")
         : `\`${testResult.cmd}\``;
       await sendTelegramUpdate(
         testResult.ok

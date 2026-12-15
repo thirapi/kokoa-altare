@@ -299,7 +299,7 @@ export async function checkGeminiQuota(env) {
       chunk.forEach(task => {
         resultsMap.get(task.key).modelResults.push({
           model: task.model,
-          status: "⏳ SKIPPED (Max Timeout Reached)"
+          status: "SKIPPED (Max Timeout Reached)"
         });
       });
       continue;

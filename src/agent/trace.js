@@ -71,7 +71,7 @@ export function formatTrace(row, maxLines = 40) {
   const lines = events.slice(0, maxLines).map((e) => {
     const mark = e.ok === false ? "✗" : e.ok === true ? "✓" : "•";
     const tokNote = e.tokens ? `${fmtTok(e.tokens.in || 0)}→${fmtTok(e.tokens.out || 0)} tok` : null;
-    const extra = [e.ms != null ? fmtMs(e.ms) : null, tokNote, e.args || null, e.error ? `⚠️ ${e.error}` : null, e.note || null]
+    const extra = [e.ms != null ? fmtMs(e.ms) : null, tokNote, e.args || null, e.error ? `error: ${e.error}` : null, e.note || null]
       .filter(Boolean).map(esc).join(" · ");
     return `+${fmtMs(e.t)} ${mark} <code>${esc(e.kind)}</code> ${esc(e.name)}${extra ? " — " + extra : ""}`;
   });

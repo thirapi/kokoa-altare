@@ -119,7 +119,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
       if (!res.ok) {
         const perm = /\b(403|404)\b|Resource not accessible|Must have admin rights/i.test(res.error)
           ? " (kemungkinan akun bot tidak punya izin write di repo ini)" : "";
-        grantedToolFailure = `⚠️ ${pTool} yang kamu setujui GAGAL dijalankan: ${String(res.error).slice(0, 200)}${perm}`;
+        grantedToolFailure = `${pTool} yang kamu setujui GAGAL dijalankan: ${String(res.error).slice(0, 200)}${perm}`;
       }
       if (res.ok && modifiesRepoFiles(pTool)) filesModified = true;
     } else {
@@ -488,7 +488,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
             if (review?.verdict === "request_changes") {
               return { error: `merge DIBLOKIR reviewer independen (${review.model}): ${review.reasons.join("; ") || "ada masalah"}. sampaikan temuan ini ke user dan JANGAN merge sampai diperbaiki.` };
             }
-            reviewerNote = review ? `\n\nreviewer independen (${review.model}): ✅ approve` : "\n\nreviewer independen tidak tersedia — periksa sendiri sebelum lanjut.";
+            reviewerNote = review ? `\n\nreviewer independen (${review.model}): approve` : "\n\nreviewer independen tidak tersedia — periksa sendiri sebelum lanjut.";
           }
           // Policy engine deklaratif + approval gate: tool berisiko tinggi wajib dikonfirmasi user dulu (mode build)
           const pol = evaluateToolPolicy(activePolicy, name, args || {});
@@ -554,11 +554,11 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
                   }
                 });
                 const taintNote = taintRequiresApproval && !policyRequiresApproval
-                  ? "\n\n⚠️ sebelumnya aku membaca konten dari luar (web/file) — konfirmasi dulu biar aman dari instruksi titipan."
+                  ? "\n\nCatatan: sebelumnya aku membaca konten dari luar (web/file) — konfirmasi dulu biar aman dari instruksi titipan."
                   : "";
                 const reason = parts.map((p) => p.text).filter(Boolean).join("\n") + reviewerNote + taintNote;
                 await notify({ id: approvalId, tool: name, toolArgs: args || {}, reason });
-                tracer.add("approval", name, { note: "menunggu ✅/❌", args: summarizeArgs(args) });
+                tracer.add("approval", name, { note: "menunggu persetujuan", args: summarizeArgs(args) });
                 throw new ApprovalPending(approvalId);
               }
             }
@@ -941,14 +941,14 @@ export async function processMessage(message, env, options = {}) {
 
     // Notifikasi proses: hanya muncul kalau kerjaannya lebih lama dari WORKER_PROGRESS_DELAY_MS,
     // diperbarui berkala (throttled) dengan jejak langkah + tombol 🛑 Stop, lalu dihapus sebelum jawaban akhir dikirim.
-    const stopButton = { inline_keyboard: [[{ text: "🛑 Stop", callback_data: "/cancel" }]] };
+    const stopButton = { inline_keyboard: [[{ text: "Stop", callback_data: "/cancel" }]] };
     const progressTrail = [];
     const renderProgress = () => {
       const elapsedSec = Math.max(1, Math.round((Date.now() - startTime) / 1000));
       const lines = progressTrail.slice(-4).map((line) => `• ${markdownToRichHtml(line)}`);
       return lines.length > 0
-        ? `⏳ <b>Cocoa bekerja</b> (${elapsedSec}s)\n${lines.join("\n")}`
-        : "Cocoa sedang bekerja... ⏳";
+        ? `<b>Cocoa bekerja</b> (${elapsedSec}s)\n${lines.join("\n")}`
+        : "Cocoa sedang bekerja...";
     };
     let progressPromise = null;
     let progressMsgId = null;

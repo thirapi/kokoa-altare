@@ -9,8 +9,8 @@ const stopBtn = document.getElementById("stopBtn");
 
 function renderStatus(st) {
   const s = st?.state || "disconnected";
-  statusBadge.className = `badge ${s}`;
-  statusBadge.textContent = s === "connected" ? "TERHUBUNG" : s === "connecting" ? "MENGHUBUNGKAN" : s === "error" ? "ERROR" : "OFF";
+  statusBadge.className = `status ${s}`;
+  statusBadge.textContent = s === "connected" ? "Terhubung" : s === "connecting" ? "Menghubungkan" : s === "error" ? "Gagal" : "Tidak aktif";
   errBox.textContent = st?.lastError || "";
 }
 
@@ -45,7 +45,7 @@ pauseBtn.addEventListener("click", async () => {
 
 stopBtn.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "POPUP_STOP" }, () => {
-    errBox.textContent = "Aksi dihentikan.";
+    errBox.textContent = "Aksi dihentikan";
   });
 });
 

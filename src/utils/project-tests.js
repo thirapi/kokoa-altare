@@ -141,9 +141,9 @@ export function testReportMarkdown(r) {
   const fence = "```";
   if (Array.isArray(r.steps) && r.steps.length > 0) {
     const bullets = r.steps
-      .map((s) => `- **${s.name}** ${s.ok ? "✅" : "❌"} \`${s.cmd}\``)
+      .map((s) => `- **${s.name}** ${s.ok ? "lulus" : "GAGAL"} \`${s.cmd}\``)
       .join("\n");
-    return `### Verifikasi otomatis: ${r.ok ? "✅ lulus" : "❌ GAGAL"}\n${bullets}\n\n<details><summary>output</summary>\n\n${fence}\n${r.output}\n${fence}\n</details>`;
+    return `### Verifikasi otomatis: ${r.ok ? "lulus" : "GAGAL"}\n${bullets}\n\n<details><summary>output</summary>\n\n${fence}\n${r.output}\n${fence}\n</details>`;
   }
-  return `### Test otomatis: ${r.ok ? "✅ lulus" : "❌ GAGAL"}\n\`${r.cmd}\`\n\n<details><summary>output</summary>\n\n${fence}\n${r.output}\n${fence}\n</details>`;
+  return `### Test otomatis: ${r.ok ? "lulus" : "GAGAL"}\n\`${r.cmd}\`\n\n<details><summary>output</summary>\n\n${fence}\n${r.output}\n${fence}\n</details>`;
 }
