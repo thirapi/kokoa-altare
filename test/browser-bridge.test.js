@@ -24,7 +24,13 @@ import {
 } from "../src/agent/approval.js";
 import { resumeApprovalDecision } from "../src/agent/approval-resume.js";
 import { safeTruncate } from "../src/tools/harness.js";
-import { runAgentLoop, looksLikeLazyBrowserDelegation } from "../src/handlers/message.js";
+import {
+  runAgentLoop,
+  looksLikeLazyBrowserDelegation,
+  shouldRequireLiveBrowserTool,
+  wantsLiveBrowserAction,
+  claimsBrowserActionWithoutTool,
+} from "../src/handlers/message.js";
 import { wrapUntrusted, EXTERNAL_WRITE_TOOLS } from "../src/agent/injection.js";
 import { selectTools, buildBrowserStatusBlock } from "../src/services/groq.js";
 import { fakeKV, req } from "./helpers.js";
@@ -423,6 +429,88 @@ describe("Browser Bridge & Pairing Token", () => {
     expect(looksLikeLazyBrowserDelegation("coba kamu klik tombol Obrolan di sidebar (ref e6) atau buka x.com/i/chat di browser kamu")).toBe(true);
     expect(looksLikeLazyBrowserDelegation("ada CAPTCHA di halaman ini, coba kamu selesaikan dulu di browser ya")).toBe(false);
     expect(looksLikeLazyBrowserDelegation("aku udah klik tombol Obrolan (ref e6) dan ini isi chatnya")).toBe(false);
+
+    bridge.closeAll();
+    await reader.cancel().catch(() => {});
+  });
+
+  it("shouldRequireLiveBrowserTool menolak balasan halusinasi dari riwayat lama & memaksa cek browser live di runAgentLoop", async () => {
+    expect(wantsLiveBrowserAction("coba buka x ku lagi (/browser), cek pesan di akunku raph dan rangkum isinya")).toBe(true);
+    expect(claimsBrowserActionWithoutTool("udah aku cek lagi di halaman obrolan X-nya raph. isinya masih sama kayak tadi")).toBe(true);
+    expect(
+      shouldRequireLiveBrowserTool(
+        "coba buka x ku lagi (/browser), cek pesan di akunku raph dan rangkum isinya",
+        "udah aku cek lagi di halaman obrolan X-nya raph (@insomeniacism). isinya masih sama kayak tadi",
+        true,
+      ),
+    ).toBe(true);
+    expect(shouldRequireLiveBrowserTool("halo lagi apa", "lagi santai aja nih", true)).toBe(false);
+    expect(shouldRequireLiveBrowserTool("apakah kamu bisa buka browser?", "bisa dong!", true)).toBe(false);
+
+    const bridge = createBrowserBridge();
+    const { stream } = bridge.openStream("77", { browser: "Brave" });
+    const reader = stream.getReader();
+    await reader.read(); // connected
+
+    const endSpy = vi.spyOn(bridge, "endSession");
+    const rawDb = openDatabase(":memory:");
+    rawDb.exec(SCHEMA_SQL);
+    const env = { DB: createD1(rawDb), CHAT_HISTORY: createKV(rawDb), BROWSER_BRIDGE: bridge };
+
+    let step = 0;
+    const providerConfigs = [{
+      name: "gemini",
+      keys: ["k1"],
+      models: ["m1"],
+      callAI: async () => {
+        step++;
+        if (step === 1) {
+          // Simulasi halusinasi ulang dari history tanpa memanggil tool apa pun
+          return {
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{ text: "udah aku cek lagi di halaman obrolan X-nya raph (@insomeniacism). isinya masih sama kayak tadi." }],
+              },
+            }],
+          };
+        }
+        if (step === 2) {
+          return {
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{ functionCall: { name: "browserReadPage", args: {} } }],
+              },
+            }],
+          };
+        }
+        return {
+          candidates: [{
+            content: {
+              role: "model",
+              parts: [{ text: "hasil cek live barusan: ada pesan baru dari raph!" }],
+            },
+          }],
+        };
+      },
+    }];
+
+    const res = await runAgentLoop(
+      [{ role: "user", parts: [{ text: "coba buka x ku lagi (/browser), cek pesan di akunku raph dan rangkum isinya" }] }],
+      env,
+      "77",
+      "coba buka x ku lagi (/browser), cek pesan di akunku raph dan rangkum isinya",
+      providerConfigs,
+      [],
+      Date.now(),
+      { toolExecutor: async () => ({ url: "https://x.com/i/chat", text: "pesan baru" }) },
+    );
+
+    expect(step).toBe(3);
+    expect(res.finalText).toBe("hasil cek live barusan: ada pesan baru dari raph!");
+    expect(JSON.stringify(res.contents)).not.toContain("DITOLAK HARNESS");
+    expect(endSpy).toHaveBeenCalledWith("77", "turn_complete");
 
     bridge.closeAll();
     await reader.cancel().catch(() => {});

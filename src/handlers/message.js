@@ -73,6 +73,35 @@ export function looksLikeLazyBrowserDelegation(text) {
     || /\b(?:di browser kamu|di browsermu|buka sendiri|klik sendiri)\b/i.test(s);
 }
 
+export function wantsLiveBrowserAction(prompt) {
+  const s = String(prompt || "").trim();
+  if (!s) return false;
+  if (/^(?:apakah|apa|kenapa|mengapa|gimana|bagaimana|bisakah)\b/i.test(s) && /\?\s*$/.test(s)) {
+    return false;
+  }
+  const hasExplicitBrowser = /(?:\/browser\b|\bbrowser\b)/i.test(s);
+  if (!hasExplicitBrowser && /\b(?:github\.com\/|repo(?:sitory)?|pull request|\bpr\s*#?\d+|commit|branch|file\s+[\w./-]+|siadin|kulino|mcp|trello)\b/i.test(s)) {
+    return false;
+  }
+  return /(?:\/browser\b|\bbuka\s+(?:x\b|twitter|wa\b|whatsapp|situs|web|tab|halaman|browser|lagi)|(?:cek|lihat|baca|masuk ke)\s+(?:pesan|chat|dm|obrolan|isi chat|halaman|tab|x\b|wa\b|whatsapp|browser)|klik\s+(?:tombol|chat|pesan|link|di\s*dalam|masuk)|scroll\s+(?:ke\s+)?(?:bawah|atas)|kirim\s+(?:pesan|chat)\s+(?:ke|di)\s+(?:wa|whatsapp|x\b|twitter))/i.test(s);
+}
+
+export function claimsBrowserActionWithoutTool(replyText) {
+  const s = String(replyText || "").trim();
+  if (!s) return false;
+  return /\b(?:udah|sudah)\s+(?:aku\s+)?(?:cek|buka|klik|lihat|baca|scroll|kirim)(?:\s+lagi)?\b.{0,80}\b(?:halaman|obrolan|chat|dm|tab|browser|x\.com|whatsapp|wa\b|beranda|timeline|daftar percakapan|isinya\s+(?:masih\s+)?sama)\b/i.test(s)
+    || /\b(?:di halaman obrolan|di halaman beranda|halaman sekarang\s+(?:udah|sudah)|udah terbuka!|sudah terbuka!)\b/i.test(s);
+}
+
+export function shouldRequireLiveBrowserTool(userPrompt, replyText, browserConnected = false) {
+  if (claimsBrowserActionWithoutTool(replyText)) return true;
+  if (browserConnected && wantsLiveBrowserAction(userPrompt)) return true;
+  if (!browserConnected && /(?:\/browser\b|\bbrowser\b|\bchrome\b|\bbrave\b)/i.test(String(userPrompt || "")) && wantsLiveBrowserAction(userPrompt)) {
+    return true;
+  }
+  return false;
+}
+
 export async function runAgentLoop(currentContents, env, chatId, userPrompt, providerConfigs, history, startTime, options = {}) {
   // Default = batas Cloudflare Worker; host Altare (tanpa batas platform) menaikkannya lewat env.
   const maxTime = options.executionTimeout || envNumber(env, "EXECUTION_TIMEOUT_MS") || EXECUTION_TIMEOUT;
@@ -93,6 +122,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
   let filesModified = false;
   let usedBrowserTool = false;
   let pausedForApproval = false;
+  let toolsCalledThisTurn = 0;
   const agentMode = await resolveAgentMode(env, chatId).catch(() => 'build');
   // Scope pesan terakhir: 'general' = permintaan umum (bukan kode/repo).
   // Dipakai untuk hard-block tool repo di bawah (anti context-bleed).
@@ -126,6 +156,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     if (String(pTool || "").startsWith("browser")) usedBrowserTool = true;
     let pResult;
     if (resume.grantedKey && resume.grantedKey === pKey) {
+      toolsCalledThisTurn++;
       console.log(`[Approval] Executing granted tool ${pTool} on resume`);
       const tGranted = Date.now();
       const res = await runHarnessToolCall(pTool, pArgs || {}, env, chatId, toolCache, { toolExecutor: execTool });
@@ -419,6 +450,7 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
     const functionCalls = parts.filter((p) => p.functionCall);
 
     if (functionCalls.length > 0) {
+      toolsCalledThisTurn += functionCalls.length;
       for (const call of functionCalls) {
         if (call.functionCall.name === 'triggerDeveloperWorkflow') {
           const { args } = call.functionCall;
@@ -756,6 +788,26 @@ export async function runAgentLoop(currentContents, env, chatId, userPrompt, pro
         currentContents.push({
           role: "user",
           parts: [{ text: "Kamu baru saja menyuruh user mengklik tombol atau membuka halaman sendiri padahal Browser Companion sedang TERHUBUNG dan kamu bisa melakukannya langsung. JANGAN suruh user melakukannya (kecuali CAPTCHA/login/2FA/password) — LANGSUNG panggil `browserClick` atau `browserNavigate` SEKARANG untuk menuntaskan permintaan user." }],
+          _selfReflection: true,
+        });
+        continue;
+      }
+      const browserConnectedNow = Boolean((env?.BROWSER_BRIDGE || getBrowserBridge())?.getStatus?.(chatId)?.connected);
+      if (
+        toolsCalledThisTurn === 0
+        && shouldRequireLiveBrowserTool(userPrompt, dynamicTextPart, browserConnectedNow)
+        && narrationRetries < 2
+        && iteration < maxIterations
+      ) {
+        narrationRetries++;
+        modelContent._selfReflection = true;
+        tracer.add("nudge", "require-live-browser-tool", { note: "klaim/permintaan browser tanpa tool call" });
+        await sendProgress(`langkah ${iteration}: memeriksa browser secara langsung...`);
+        currentContents.push({
+          role: "user",
+          parts: [{
+            text: "DITOLAK HARNESS: Kamu belum memanggil tool browser APA PUN di giliran ini, padahal user meminta aksi/pengecekan browser atau kamu menjawab seolah sudah mengecek browser dari riwayat lama. Riwayat chat bisa sudah basi — DILARANG mengulang jawaban lama tanpa verifikasi live. WAJIB panggil tool browser SEKARANG (`browserListTabs` / `browserNavigate` / `browserReadPage` / `browserClick` / `browserScreenshot`) untuk memeriksa kondisi tab saat ini (dan klik masuk ke percakapan/halaman target jika diminta membaca isinya) sebelum menjawab user.",
+          }],
           _selfReflection: true,
         });
         continue;
