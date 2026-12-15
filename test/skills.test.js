@@ -74,4 +74,11 @@ jalankan checklist custom.`);
     expect(getSkill("review-pr")?.description).toBe("custom PR review checklist");
     expect(getAllSkills().some((s) => s.name === "audit-seo")).toBe(true);
   });
+
+  it("URL web non-GitHub memicu web-read dan URL GitHub repo memicu repo-tour tanpa web-read", () => {
+    expect(matchSkills("tolong rangkum halaman https://example.com/release-notes").map((s) => s.name)).toContain("web-read");
+    const ghNames = matchSkills("cek repo https://github.com/thirapi/kokoa-altare").map((s) => s.name);
+    expect(ghNames).toContain("repo-tour");
+    expect(ghNames).not.toContain("web-read");
+  });
 });

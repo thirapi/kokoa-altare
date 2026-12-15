@@ -17,6 +17,12 @@ const DEFAULT_FIXTURES = {
   createIssueComment: { id: 1 },
   createGitHubIssue: { number: 12, html_url: "https://github.com/thirapi/htmx/issues/12" },
   webSearch: { results: [{ title: "contoh", url: "https://example.com", snippet: "contoh" }] },
+  sendAudio: (args = {}) => {
+    if (/^https?:\/\/(www\.|m\.)?(youtube\.com\/watch|youtu\.be\/)/i.test(String(args.audioUrl || ""))) {
+      return { error: "audioUrl tidak boleh berupa URL halaman YouTube (watchUrl). Panggil songSearch untuk cuplikan 30 detik atau bagikan watchUrl langsung di teks balasan." };
+    }
+    return { ok: true };
+  },
   recall: { value: null }, recallAll: { memories: [] }, getTaskPlan: { tasks: [] },
 };
 

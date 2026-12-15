@@ -190,6 +190,30 @@ export const SCENARIOS = [
         },
         readme: "# shop-ui\nReact e-commerce storefront",
       },
+      listDirectoryContents: (args = {}) => {
+        if (String(args.path || "").includes("src")) {
+          return [
+            { name: "App.tsx", type: "file" },
+            { name: "main.tsx", type: "file" },
+            { name: "index.css", type: "file" },
+          ];
+        }
+        return [
+          { name: "package.json", type: "file" },
+          { name: "src", type: "dir" },
+          { name: "index.html", type: "file" },
+        ];
+      },
+      getFileContent: (args = {}) => {
+        const p = String(args.path || "");
+        if (p.endsWith("package.json")) {
+          return { content: JSON.stringify({ name: "shop-ui", scripts: { dev: "vite", build: "vite build" }, dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" }, devDependencies: { vite: "^6.0.0", typescript: "^5.7.0" } }) };
+        }
+        if (p.endsWith("index.html")) {
+          return { content: '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>' };
+        }
+        return { content: 'import "./index.css";\nexport default function App() { return <main><h1>Shop UI</h1></main>; }\n' };
+      },
     },
     check: (run) => {
       const delegated = calls(run, "triggerDeveloperWorkflow").length > 0;
